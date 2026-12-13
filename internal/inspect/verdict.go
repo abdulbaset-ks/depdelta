@@ -37,10 +37,11 @@ type Verdict struct {
 type facts struct {
 	any, install map[Rule]bool
 	byFile       map[string]map[Rule]bool
+	byWhole      map[string]map[Rule]bool // like byFile, with regions merged
 }
 
 func collect(findings []Finding) facts {
-	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}, byFile: map[string]map[Rule]bool{}}
+	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}, byFile: map[string]map[Rule]bool{}, byWhole: map[string]map[Rule]bool{}}
 	for _, x := range findings {
 		f.any[x.Rule] = true
 		if x.InstallTime {
@@ -57,14 +58,26 @@ func collect(findings []Finding) facts {
 			f.byFile[file] = map[Rule]bool{}
 		}
 		f.byFile[file][x.Rule] = true
+		whole := strings.SplitN(file, "#", 2)[0]
+		if f.byWhole[whole] == nil {
+			f.byWhole[whole] = map[Rule]bool{}
+		}
+		f.byWhole[whole][x.Rule] = true
 	}
 	return f
 }
 
 // same reports a file that triggers one rule of each group. Behaviors are
 // far more telling together in one file than spread over a large package.
-func (f facts) same(groups ...[]Rule) bool {
-	for _, rules := range f.byFile {
+func (f facts) same(groups ...[]Rule) bool { return within(f.byFile, groups) }
+
+// sameFile is same over whole files, for behaviors that are rare enough not
+// to need the closeness a region gives (a payload blob can be far larger
+// than one region).
+func (f facts) sameFile(groups ...[]Rule) bool { return within(f.byWhole, groups) }
+
+func within(files map[string]map[Rule]bool, groups [][]Rule) bool {
+	for _, rules := range files {
 		ok := true
 		for _, g := range groups {
 			hit := false
@@ -167,6 +180,9 @@ var verdictRules = []rule{
 	}},
 	{Malicious, "opens a remote shell for an attacker (reverse shell)", func(f facts) bool {
 		return f.same(rs(RuleShell), rs(RuleSocket))
+	}},
+	{Malicious, "unpacks a hidden payload and loads it as a module", func(f facts) bool {
+		return f.sameFile(rs(RuleCompile), rs(RuleDecode, RuleXor), rs(RuleEncoded, RuleNetwork, RuleIPURL))
 	}},
 	{Malicious, "downloads code and runs it", func(f facts) bool {
 		return f.same(rs(RuleRemoteEval), rs(RuleNetwork, RuleIPURL, RuleSocket))

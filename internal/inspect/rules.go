@@ -44,6 +44,7 @@ const (
 	RuleRemoteEval   Rule = "remote-eval"    // runs code it just fetched from the network
 	RuleShell        Rule = "shell"          // starts an interactive shell or wires one to a socket
 	RuleSocket       Rule = "raw-socket"     // opens a raw TCP connection
+	RuleCompile      Rule = "compile-module" // compiles a string into a module (Module._compile), hiding where code comes from
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
 )
 
@@ -257,6 +258,10 @@ var jsPatterns = pats(
 	pat(RuleDecodeExec, "atob(|unescape(|decodeuricomponent(|buffer.from(|fromcharcode(", `\b(?:eval|Function)\s*\(\s*(?:atob|unescape|decodeURIComponent|Buffer\.from|String\.fromCharCode)\s*\(`),
 	pat(RuleRemoteEval, "'end'|\"end\"", `\.on\(\s*['"]end['"]\s*,[^;]{0,40}?(?:=>|function\s*\(\s*\))[\s\S]{0,160}?(?:\beval|\bnew\s+Function|\bvm\.runIn\w*Context)\s*\(\s*\w+\s*[,)]`),
 	pat(RuleRemoteEval, "then(eval)|then(function)|.data)|.text())", `\.then\(\s*(?:eval|Function|new\s+Function)\s*\)|\b(?:eval|new\s+Function)\s*\(\s*(?:\(\s*await\s+[\s\S]{0,200}?\)|\w*(?:res|response|resp)\w*)\.(?:data|body|text\(\))\s*\)`),
+	pat(RuleRemoteEval, ".data)|.body)", `=>\s*\{?\s*(?:eval|new\s+Function)\s*\(\s*\w+\.(?:data|body)\s*\)`),
+	pat(RuleCompile, "._compile(", `\b\w+\._compile\s*\(\s*\w+`),
+	pat(RuleExec, "mainmodule|constructor._load|._load(", `(?:process\.mainModule|module\.constructor|require\(\s*['"](?:node:)?module['"]\s*\))\.(?:require|_load)\(\s*['"](?:node:)?child_process['"]`),
+	pat(RuleEnvHarvest, "...process.env", `\.\.\.process\.env\s*,[^}]{0,400}?\b(?:hostname|userInfo|homedir|networkInterfaces)\s*\(`),
 	pat(RuleShell, "spawn", `\bspawn\s*\(\s*['"](?:/usr)?(?:/bin/)?(?:ba|z|da)?sh['"]\s*(?:,\s*\[\s*(?:['"]-i['"]\s*)?\])?\s*[,)]|\bspawn\s*\(\s*['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?)['"]\s*(?:,\s*\[\s*\])?\s*[,)]`),
 	pat(RuleSocket, "net.socket|net.connect|createconnection", `\bnew\s+net\.Socket\s*\(|\bnet\.(?:connect|createConnection)\s*\(`),
 	pat(RuleDynamicCode, "eval(|eval (", `\beval\s*\(`),
@@ -408,11 +413,19 @@ func (s *scanner) followInstallFiles(files []File) {
 			if !ok || len(f.Data) > 512<<10 {
 				continue
 			}
+			refs := [][]byte{}
 			for _, m := range localRef.FindAllSubmatch(f.Data, 200) {
-				ref := string(m[1]) + string(m[2])
-				if !strings.ContainsAny(ref, "/.") && len(m[2]) == 0 {
+				if len(m[2]) == 0 && !bytes.ContainsAny(m[1], "/.") {
 					continue // a bare word, not a path
 				}
+				refs = append(refs, append(append([]byte{}, m[1]...), m[2]...))
+			}
+			// Commands it starts: exec('node app.js'), spawn("python x.py").
+			for _, m := range scriptFile.FindAllSubmatch(f.Data, 50) {
+				refs = append(refs, m[1])
+			}
+			for _, r := range refs {
+				ref := string(r)
 				for _, cand := range resolveRef(path.Dir(p), ref) {
 					if _, ok := byPath[cand]; ok && !s.installFiles[cand] && langOf(cand) != langNone {
 						s.installFiles[cand] = true
