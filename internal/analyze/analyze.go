@@ -42,6 +42,26 @@ var AllFlags = []Flag{FlagVulnerable, FlagInstallScript, FlagRecent, FlagLicense
 type Vuln struct {
 	osv.Vuln
 	Versions []string `json:"versions"`
+	// Fix is the lowest fixed version above every affected version, when
+	// one is known: the smallest upgrade that removes the flaw.
+	Fix string `json:"fix,omitempty"`
+}
+
+// computeFix picks the smallest fixed version that is newer than all the
+// affected versions.
+func computeFix(v *Vuln) {
+	highest := ""
+	for _, ver := range v.Versions {
+		if highest == "" || diff.CompareVersions(ver, highest) > 0 {
+			highest = ver
+		}
+	}
+	v.Fix = ""
+	for _, f := range v.Fixed {
+		if diff.CompareVersions(f, highest) > 0 && (v.Fix == "" || diff.CompareVersions(f, v.Fix) < 0) {
+			v.Fix = f
+		}
+	}
 }
 
 // Change is one package change with its findings.
@@ -263,9 +283,22 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 			out.Flags = append(out.Flags, FlagDeprecated)
 		}
 	}
-	if c.Kind == diff.Upgraded && diff.IsMajorBump(c.From[0], c.To[0]) {
+	if c.Kind == diff.Upgraded && majorBump(c) {
 		out.Flags = append(out.Flags, FlagMajor)
 	}
+}
+
+// majorBump applies semver: the first non-zero component grew. Go modules
+// are the exception: v0 promises nothing, and a real major upgrade (v2+)
+// changes the module path, so only a v0 to v1 jump counts.
+func majorBump(c diff.Change) bool {
+	if c.Ecosystem == lockfile.Go {
+		a, b := strings.TrimPrefix(c.From[0], "v"), strings.TrimPrefix(c.To[0], "v")
+		ma, _, _ := strings.Cut(a, ".")
+		mb, _, _ := strings.Cut(b, ".")
+		return ma != mb && diff.CompareVersions(mb, ma) > 0
+	}
+	return diff.IsMajorBump(c.From[0], c.To[0])
 }
 
 // newestOld returns the newest version present before the change, for
@@ -333,6 +366,10 @@ func addVuln(list []Vuln, v osv.Vuln, version string) []Vuln {
 }
 
 func sortVulns(v []Vuln) {
+	for i := range v {
+		computeFix(&v[i])
+		sort.Slice(v[i].Fixed, func(a, b int) bool { return diff.CompareVersions(v[i].Fixed[a], v[i].Fixed[b]) < 0 })
+	}
 	sort.SliceStable(v, func(i, j int) bool {
 		if v[i].Severity != v[j].Severity {
 			return v[i].Severity > v[j].Severity

@@ -185,3 +185,15 @@ func TestMarkdownSizeLimit(t *testing.T) {
 		t.Error("truncated report should say how many rows were left out")
 	}
 }
+
+func TestPlural(t *testing.T) {
+	for _, c := range []struct {
+		n    int
+		word string
+		want string
+	}{{1, "day", "1 day"}, {5, "day", "5 days"}, {2, "vulnerability", "2 vulnerabilities"}, {3, "key", "3 keys"}, {2, "change", "2 changes"}} {
+		if got := plural(c.n, c.word); got != c.want {
+			t.Errorf("plural(%d, %q) = %q, want %q", c.n, c.word, got, c.want)
+		}
+	}
+}

@@ -153,7 +153,7 @@ func plural(n int, word string) string {
 	if n == 1 {
 		return fmt.Sprintf("%d %s", n, word)
 	}
-	if strings.HasSuffix(word, "y") && !strings.HasSuffix(word, "ey") {
+	if len(word) > 1 && word[len(word)-1] == 'y' && !strings.ContainsRune("aeiou", rune(word[len(word)-2])) {
 		return fmt.Sprintf("%d %sies", n, strings.TrimSuffix(word, "y"))
 	}
 	return fmt.Sprintf("%d %ss", n, word)
@@ -202,7 +202,10 @@ func otherFlags(c analyze.Change) []analyze.Flag {
 }
 
 func fixedNote(v analyze.Vuln) string {
-	if len(v.Fixed) == 0 {
+	switch {
+	case v.Fix != "":
+		return "fixed in " + v.Fix
+	case len(v.Fixed) == 0:
 		return "no fix available"
 	}
 	return "fixed in " + strings.Join(v.Fixed, ", ")
