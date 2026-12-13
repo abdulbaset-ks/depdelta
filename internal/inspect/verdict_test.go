@@ -242,3 +242,18 @@ func TestStealthLoaders(t *testing.T) {
 		t.Errorf("env spread not detected: %v", env)
 	}
 }
+
+func TestHiddenStringsAndRecon(t *testing.T) {
+	setup := "from setuptools import setup\nfrom setuptools.command.install import install\nimport subprocess\n" +
+		"class P(install):\n    def run(self):\n%s        install.run(self)\nsetup(name='x', cmdclass={'install': P})\n"
+	cases := map[string]string{
+		"chr-list": "        c = lambda: ''.join([chr(x) for x in [99, 117, 114, 108, 32, 45, 115, 76]])\n        subprocess.run(c(), shell=True)\n",
+		"recon":    "        u = subprocess.check_output('whoami', shell=True)\n",
+	}
+	for name, body := range cases {
+		v := Assess(Scan(files("setup.py", strings.Replace(setup, "%s", body, 1))))
+		if v.Level == Clean {
+			t.Errorf("%s: level %v, reasons %v", name, v.Level, v.Reasons)
+		}
+	}
+}

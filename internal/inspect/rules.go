@@ -227,6 +227,9 @@ var generic = join(
 		pat(RuleTempExec, "/tmp/|/dev/shm/|temp|tmpdir", `(?i)['"\x60](?:/tmp/|/var/tmp/|/dev/shm/|%TEMP%[\\/]|%APPDATA%[\\/]|[A-Z]:\\{1,2}Windows\\{1,2}Temp\\{1,2}|AppData\\{1,2}Local\\{1,2}Temp\\{1,2})[^'"\x60\n]{0,80}\.(?:pyz|pyc|sh|exe|bin|elf|dll|so|vbs|ps1|bat|cmd|scr|jar|run)['"\x60]`),
 		pat(RuleNetwork, "curl|wget", `[\[(,]\s*['"](?:curl|wget)(?:\.exe)?['"]\s*[,\])]`),
 		pat(RuleSelfPublish, "npm publish", `(?:exec(?:Sync)?|spawn(?:Sync)?|system|run|call|check_output|Popen)\s*\(\s*[\[(]?\s*['"\x60]npm\s+publish\b`),
+		pat(RuleSystemInfo, "whoami|hostname|uname|ipconfig|ifconfig|systeminfo|'id'|\"id\"|net user", `(?:check_output|getoutput|getstatusoutput|popen|system|run|call|Popen|execSync|exec|spawnSync)\s*\(\s*\[?\s*['"\x60](?:whoami|hostname|uname\s+-a|id|ipconfig(?:\s+/all)?|ifconfig|systeminfo|net\s+user)['"\x60]`),
+		pat(RuleNetwork, "invoke-webrequest|invoke-restmethod|downloadfile|downloadstring", `(?i)\b(?:Invoke-WebRequest|Invoke-RestMethod|\.DownloadFile|\.DownloadString)\b`),
+		pat(RuleExec, "start-process", `(?i)\bStart-Process\b`),
 		pat(RuleLOLBin, "rundll32|regsvr32|mshta", `(?i)\b(?:rundll32|regsvr32|mshta)(?:\.exe)?\b`),
 		pat(RuleBackground, "nohup|setsid", `(?i)\b(?:nohup|setsid)\s+[^\n]{1,200}&`),
 	),
@@ -252,6 +255,7 @@ var jsPatterns = pats(
 	pat(RuleDecode, "atob(|base64'|base64\"|hex'|hex\"", `\batob\s*\(|Buffer\.from\([^)]{1,400}?,\s*['"](?:base64|hex)['"]\s*\)`),
 	pat(RuleDrop, "writefile|createwritestream", `\bfs\.(?:writeFileSync|writeFile|createWriteStream)\s*\([^)]{0,200}(?:tmpdir\(\)|\.exe|\.dll|\.sh['"\x60]|\.node['"\x60]|chmod|0o?7[57]5|['"\x60]/tmp/)|\bfs\.chmodSync\s*\([^)]{0,120},\s*(?:0o?7[57]5|['"]7[57]5['"])`),
 	pat(RuleXor, "charcodeat", `\.charCodeAt\([^)]*\)\s*\^\s*\w+(?:\.charCodeAt)?\s*\(?\s*\w*\s*%\s*\w+\.length|\^\s*\w+\[\s*\w+\s*%\s*\w+\.length\s*\]`),
+	pat(RuleDecode, "fromcharcode(", `\bString\.fromCharCode\(\s*\d{2,3}(?:\s*,\s*\d{2,3}){9,}\s*\)`),
 	pat(RuleBackground, "detached", `\bdetached\s*:\s*(?:true|!0)`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `\bos\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `require\(\s*['"](?:node:)?os['"]\s*\)\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
@@ -291,6 +295,7 @@ var pyPatterns = pats(
 	pat(RuleDrop, "'wb'|\"wb\"|chmod", `\bopen\([^)\n]{1,200},\s*['"]wb\+?['"]|\bos\.chmod\([^)\n]{1,200},\s*0o?7[57]5|\bst\.S_IEXEC\b|stat\.S_IXUSR`),
 	pat(RuleXor, "^", `\^\s*\w+\[\s*\w+\s*%\s*len\(\s*\w+\s*\)\s*\]`),
 	pat(RuleBackground, "start_new_session|detached_process|creationflags", `creationflags\s*=\s*(?:0x0?8000000|0x00000008|134217728)|start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW`),
+	pat(RuleObfuscated, "chr(", `\bchr\(\s*\w+\s*\)\s+for\s+\w+\s+in\s+[\[(]\s*\d{2,3}(?:\s*,\s*\d{2,3}){7,}`),
 	pat(RuleObfuscated, "pyarmor|lambda|__import__", `__pyarmor__|pyarmor_runtime|\bexec\(\(lambda\b|__import__\(\s*['"]\\x[0-9a-f]{2}`),
 )
 
