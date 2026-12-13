@@ -308,6 +308,8 @@ func TestErrors(t *testing.T) {
 		{[]string{"--head", "x"}, "--head needs --base"},
 		{[]string{"--offline"}, "not inside a git repository"},
 		{[]string{"--bogus"}, "flag provided but not defined"},
+		{[]string{"--sarif", "-", "a", "b"}, "--sarif needs a file name"},
+		{[]string{"-o", "out.sarif", "--sarif", "./out.sarif", "a", "b"}, "name the same file"},
 	}
 	for _, c := range cases {
 		r := runCLI(t, dir, c.args...)

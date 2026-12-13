@@ -179,6 +179,12 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if o.sarif == "-" {
+		return 0, errors.New("--sarif needs a file name; use --format sarif to write SARIF to standard output")
+	}
+	if o.sarif != "" && o.output != "" && o.output != "-" && absPath(o.sarif, env.Dir) == absPath(o.output, env.Dir) {
+		return 0, errors.New("--sarif and --output name the same file; use --format sarif or a different file")
+	}
 	minAge, err := parseAge(o.minAge)
 	if err != nil {
 		return 0, err
@@ -282,10 +288,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 // writeSARIF writes the extra SARIF report asked for with --sarif, so one
 // run can make both a readable report and a Code Scanning upload.
 func writeSARIF(path, dir string, data report.Data) error {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(dir, path)
-	}
-	f, err := os.Create(path)
+	f, err := os.Create(absPath(path, dir))
 	if err != nil {
 		return err
 	}
@@ -294,6 +297,14 @@ func writeSARIF(path, dir string, data report.Data) error {
 		return err
 	}
 	return f.Close()
+}
+
+// absPath resolves a file name given on the command line against dir.
+func absPath(path, dir string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
 }
 
 // parseAge reads durations like "7d", "36h" or "0".
