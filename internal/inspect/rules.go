@@ -125,12 +125,13 @@ var reservedNets = []netip.Prefix{
 // expression only runs on a window around each keyword hit, which keeps
 // large and minified files fast. Every pattern matches within a few hundred
 // bytes, so the window loses nothing.
-func (p pattern) find(text, lower []byte, from int) int {
+func (p pattern) find(text, lower []byte, from, to int) int {
 	const window = 512
 	best := -1
+	to = min(to, len(lower))
 	for _, n := range p.needles {
-		for i, hits := from, 0; i < len(lower) && hits < 200; hits++ {
-			j := bytes.Index(lower[i:], n)
+		for i, hits := from, 0; i < to && hits < 200; hits++ {
+			j := bytes.Index(lower[i:min(len(lower), to+len(n)-1)], n)
 			if j < 0 {
 				break
 			}
@@ -516,8 +517,12 @@ func (s *scanner) file(f File) {
 		s.add(Finding{Rule: rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install, Region: off / RegionSize})
 	}
 	for _, p := range set {
-		for off := p.find(text, lower, 0); off >= 0; off = p.find(text, lower, (off/RegionSize+1)*RegionSize) {
-			add(p.rule, off)
+		// Each region is searched once, so large files cost no more than
+		// one pass per keyword.
+		for start := 0; start < len(text); start += RegionSize {
+			if off := p.find(text, lower, start, start+RegionSize); off >= 0 {
+				add(p.rule, off)
+			}
 		}
 	}
 	if l == langJS {
