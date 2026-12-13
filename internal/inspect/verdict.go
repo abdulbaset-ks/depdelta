@@ -38,11 +38,16 @@ type facts struct {
 	any, install map[Rule]bool
 	byFile       map[string]map[Rule]bool
 	byWhole      map[string]map[Rule]bool // like byFile, with regions merged
+	entry        map[string]bool          // files that run on import
 }
 
 func collect(findings []Finding) facts {
-	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}, byFile: map[string]map[Rule]bool{}, byWhole: map[string]map[Rule]bool{}}
+	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}, byFile: map[string]map[Rule]bool{}, byWhole: map[string]map[Rule]bool{}, entry: map[string]bool{"index.js": true}}
 	for _, x := range findings {
+		if x.Rule == RuleEntry {
+			f.entry[x.File] = true
+			continue
+		}
 		f.any[x.Rule] = true
 		if x.InstallTime {
 			f.install[x.Rule] = true
@@ -71,11 +76,6 @@ func collect(findings []Finding) facts {
 // far more telling together in one file than spread over a large package.
 func (f facts) same(groups ...[]Rule) bool { return within(f.byFile, groups) }
 
-// sameFile is same over whole files, for behaviors that are rare enough not
-// to need the closeness a region gives (a payload blob can be far larger
-// than one region).
-func (f facts) sameFile(groups ...[]Rule) bool { return within(f.byWhole, groups) }
-
 func within(files map[string]map[Rule]bool, groups [][]Rule) bool {
 	for _, rules := range files {
 		ok := true
@@ -96,8 +96,8 @@ func within(files map[string]map[Rule]bool, groups [][]Rule) bool {
 func rs(rules ...Rule) []Rule { return rules }
 
 // isEntryPoint reports a file that runs as soon as the package is imported.
-func isEntryPoint(file string) bool {
-	return file == "index.js" || strings.HasSuffix(file, "/__init__.py") && strings.Count(file, "/") <= 2
+func (f facts) isEntryPoint(file string) bool {
+	return f.entry[strings.SplitN(file, "#", 2)[0]]
 }
 
 func (f facts) has(rules ...Rule) bool {
@@ -165,7 +165,7 @@ var verdictRules = []rule{
 	{Malicious, "sends user or machine details when installed or imported", func(f facts) bool {
 		for file, rules := range f.byFile {
 			if (rules[RuleSystemInfo] || rules[RuleEnvHarvest]) && (rules[RuleNetwork] || rules[RuleIPURL] || rules[RuleExfil]) &&
-				(f.install[RuleSystemInfo] || f.install[RuleEnvHarvest] || isEntryPoint(file)) {
+				(f.install[RuleSystemInfo] || f.install[RuleEnvHarvest] || f.isEntryPoint(file)) {
 				return true
 			}
 		}
@@ -182,7 +182,15 @@ var verdictRules = []rule{
 		return f.same(rs(RuleShell), rs(RuleSocket))
 	}},
 	{Malicious, "unpacks a hidden payload and loads it as a module", func(f facts) bool {
-		return f.sameFile(rs(RuleCompile), rs(RuleDecode, RuleXor), rs(RuleEncoded, RuleNetwork, RuleIPURL))
+		// The loader and the decoding sit together; the blob can be anywhere
+		// in the file, since it can be larger than a region.
+		for file, rules := range f.byFile {
+			whole := f.byWhole[strings.SplitN(file, "#", 2)[0]]
+			if rules[RuleCompile] && (rules[RuleDecode] || rules[RuleXor]) && (whole[RuleEncoded] || whole[RuleNetwork] || whole[RuleIPURL]) {
+				return true
+			}
+		}
+		return false
 	}},
 	{Malicious, "downloads code and runs it", func(f facts) bool {
 		return f.same(rs(RuleRemoteEval), rs(RuleNetwork, RuleIPURL, RuleSocket))
@@ -294,7 +302,7 @@ func Compare(old, new []Finding) Verdict {
 	subset := func(fs []Finding) []Finding {
 		var out []Finding
 		for _, x := range fs {
-			if changed[baseFile(x.File)] || x.Rule == RuleInstallHook || x.Rule == RuleOddVersion {
+			if changed[baseFile(x.File)] || x.Rule == RuleInstallHook || x.Rule == RuleOddVersion || x.Rule == RuleEntry {
 				out = append(out, x)
 			}
 		}

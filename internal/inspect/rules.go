@@ -40,6 +40,7 @@ const (
 	RuleTempExec     Rule = "temp-program"   // names a program inside a temp folder (/tmp/x.pyz, %TEMP%\\x.exe)
 	RuleXor          Rule = "xor-decrypt"    // decrypts bytes with a repeating XOR key
 	RuleDependency   Rule = "dependency"     // a declared runtime dependency (Snippet is its name)
+	RuleEntry        Rule = "entry-point"    // a top-level Python package's __init__.py, run on import (Snippet empty)
 	RuleVersion      Rule = "version"        // the declared version (Snippet), for comparing releases
 	RuleRemoteEval   Rule = "remote-eval"    // runs code it just fetched from the network
 	RuleShell        Rule = "shell"          // starts an interactive shell or wires one to a socket
@@ -359,6 +360,7 @@ func Scan(files []File) []Finding {
 		}
 	}
 	s.followInstallFiles(files)
+	s.entryPoints(files)
 	for _, f := range files {
 		s.file(f)
 	}
@@ -462,6 +464,61 @@ func resolveRef(dir, ref string) []string {
 	return out
 }
 
+// entryPoints records the __init__.py of the package that "import name"
+// loads: the code that runs as soon as the package is used. The import name
+// comes from top_level.txt when the archive has one, else from the
+// distribution name, else from the only top-level package there is.
+// Namespace packages (no __init__.py above) make every subpackage look
+// top-level, so a guess is never made among several.
+var (
+	distName = regexp.MustCompile(`(?m)^Name:\s*(\S+)`)
+	nameSeps = regexp.MustCompile(`[-.]+`)
+)
+
+func (s *scanner) entryPoints(files []File) {
+	pkgs := map[string]bool{}
+	var topLevel []string
+	name := ""
+	for _, f := range files {
+		switch base := path.Base(f.Path); {
+		case base == "__init__.py":
+			pkgs[path.Dir(f.Path)] = true
+		case base == "top_level.txt" && (strings.HasSuffix(path.Dir(f.Path), ".dist-info") || strings.HasSuffix(path.Dir(f.Path), ".egg-info")):
+			topLevel = append(topLevel, strings.Fields(string(f.Data))...)
+		case f.Path == "PKG-INFO" || strings.HasSuffix(f.Path, ".dist-info/METADATA"):
+			if m := distName.FindSubmatch(f.Data); m != nil && name == "" {
+				name = strings.ToLower(nameSeps.ReplaceAllString(string(m[1]), "_"))
+			}
+		}
+	}
+	var cands []string
+	for dir := range pkgs {
+		if !pkgs[path.Dir(dir)] && !isAuxiliary(dir+"/__init__.py") {
+			cands = append(cands, dir)
+		}
+	}
+	pick := func(match func(string) bool) (out []string) {
+		for _, d := range cands {
+			if match(path.Base(d)) {
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+	var entries []string
+	switch {
+	case len(topLevel) > 0:
+		entries = pick(func(b string) bool { return contains(topLevel, b) })
+	case name != "" && len(pick(func(b string) bool { return strings.ToLower(b) == name })) > 0:
+		entries = pick(func(b string) bool { return strings.ToLower(b) == name })
+	case len(cands) == 1:
+		entries = cands
+	}
+	for _, d := range entries {
+		s.findings = append(s.findings, Finding{Rule: RuleEntry, File: d + "/__init__.py"})
+	}
+}
+
 // meta records manifest facts used to compare releases; they never decide a
 // verdict on their own.
 func (s *scanner) meta(rule Rule, file, value string) {
@@ -517,7 +574,7 @@ func (s *scanner) cargoMeta(f File) {
 }
 
 // IsMeta reports rules that record manifest facts rather than behavior.
-func IsMeta(r Rule) bool { return r == RuleDependency || r == RuleVersion }
+func IsMeta(r Rule) bool { return r == RuleDependency || r == RuleVersion || r == RuleEntry }
 
 func (s *scanner) add(f Finding) {
 	if s.seen == nil {
@@ -763,6 +820,7 @@ func isAuxiliary(p string) bool {
 	for _, d := range parts[:len(parts)-1] {
 		switch d {
 		case "scripts", "deploy", "docker", "ci", ".github", ".devcontainer", ".circleci", "test cases",
+			"system_test", "system_tests", "e2e", "integration_tests", "fuzz", "testdata", "test_data",
 			"test", "tests", "__tests__", "testing", "spec", "specs", "docs", "doc", "example", "examples",
 			"benchmark", "benchmarks", "bench", "fixtures", "__fixtures__", "__mocks__", "samples", "demo", "demos":
 			return true
