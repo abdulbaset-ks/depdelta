@@ -123,6 +123,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 	for _, n := range r.Notes {
 		fmt.Fprintf(b, "> [!NOTE]\n> %s\n\n", esc(n))
 	}
+	writeIgnored(b, r, s, rowLimit)
 	sources := "vulnerability data from [OSV.dev](https://osv.dev)"
 	if !r.VulnsChecked {
 		sources = "offline mode"
@@ -202,6 +203,23 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 			break
 		}
 		fmt.Fprintf(b, "| %s | %s | %s |\n", r.pkg, r.change, r.finding)
+	}
+	b.WriteString("\n")
+}
+
+// writeIgnored lists what the repository config suppressed, so a reviewer
+// can see it and its reasons.
+func writeIgnored(b *strings.Builder, r *analyze.Result, s Summary, rowLimit int) {
+	if s.Ignored == 0 {
+		return
+	}
+	fmt.Fprintf(b, "> [!NOTE]\n> **Ignored by config:** %s.\n", plural(s.Ignored, "finding"))
+	for n, i := range r.Ignored {
+		if rowLimit >= 0 && n >= max(rowLimit, 20) {
+			fmt.Fprintf(b, "> - *…and %d more*\n", len(r.Ignored)-n)
+			break
+		}
+		fmt.Fprintf(b, "> - %s: %s\n", esc(ignoredWhat(i)), esc(ignoredWhy(i)))
 	}
 	b.WriteString("\n")
 }

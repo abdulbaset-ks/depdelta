@@ -1,0 +1,16 @@
+package-lock.json (npm): 2 added, 1 upgraded
+  + gpl-thing 1.0.0           GPL-3.0-only
+      ! license GPL-3.0-only is not allowed by the repository config
+  ↑ lodash 4.17.20 → 4.17.21  MIT
+  + esbuild 0.19.0            MIT
+
+Summary: 3 changes in 1 file (2 added, 1 upgraded)
+  vulnerabilities: none introduced
+  flags: 1 license-denied
+  note: .depdelta.yml:12: ignore entry for GHSA-old expired on 2026-12-01 and no longer applies (reason was: waiting for a fix)
+  ignored by config: 3 findings
+    - lodash 4.17.21: GHSA-35jh-r3h4-6jhm: only used at build time, never on *user* input (until 2027-01-31)
+    - esbuild 0.19.0: install-script, recent: downloads its own binary; reviewed
+
+FAILED (--fail-on high,license-denied): 1 problem
+  - package-lock.json: gpl-thing is flagged license-denied

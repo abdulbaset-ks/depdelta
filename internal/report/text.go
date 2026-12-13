@@ -168,6 +168,12 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 	for _, n := range r.Notes {
 		fmt.Fprintf(b, "  %snote: %s%s\n", p.yellow, n, p.reset)
 	}
+	if s.Ignored > 0 {
+		fmt.Fprintf(b, "  ignored by config: %s\n", plural(s.Ignored, "finding"))
+		for _, i := range r.Ignored {
+			fmt.Fprintf(b, "    %s- %s: %s%s\n", p.dim, ignoredWhat(i), ignoredWhy(i), p.reset)
+		}
+	}
 	if len(d.Violations) > 0 {
 		fmt.Fprintf(b, "\n%sFAILED%s (--fail-on %s): %s\n", p.red+p.bold, p.reset, d.Policy, plural(len(d.Violations), "problem"))
 		for _, v := range d.Violations {

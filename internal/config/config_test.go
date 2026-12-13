@@ -1,0 +1,153 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/abdulbaset-ks/depdelta/internal/analyze"
+)
+
+const full = `# depdelta settings
+fail-on: high
+fail-on-flags: [malicious-code, Typosquat, license-denied]
+licenses:
+  allow: [MIT, Apache-2.0, BSD-3-Clause]
+  deny:
+    - GPL-3.0-only
+ignore:
+  - id: GHSA-35jh-r3h4-6jhm
+    reason: only used at build time
+    expires: 2027-01-31
+  - package: left-pad
+    version: 1.3.0
+    ecosystem: NPM
+    reason: vendored fork, reviewed
+`
+
+func TestParse(t *testing.T) {
+	c, err := Parse(".depdelta.yml", []byte(full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FailOn != "high" || !reflect.DeepEqual(c.FailOnFlags, []string{"malicious-code", "typosquat", "license-denied"}) {
+		t.Errorf("fail-on = %q %q", c.FailOn, c.FailOnFlags)
+	}
+	if got := c.FailOnValue(); got != "high,malicious-code,typosquat,license-denied" {
+		t.Errorf("FailOnValue = %q", got)
+	}
+	want := analyze.LicensePolicy{Allow: []string{"MIT", "Apache-2.0", "BSD-3-Clause"}, Deny: []string{"GPL-3.0-only"}}
+	if !reflect.DeepEqual(c.Licenses, want) {
+		t.Errorf("licenses = %+v", c.Licenses)
+	}
+	if len(c.Ignore) != 2 {
+		t.Fatalf("ignore = %+v", c.Ignore)
+	}
+	first, second := c.Ignore[0], c.Ignore[1]
+	if first.ID != "GHSA-35jh-r3h4-6jhm" || first.Expires != "2027-01-31" || first.Line != 9 ||
+		!first.Until.Equal(time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("first entry = %+v", first)
+	}
+	if second.Package != "left-pad" || second.Version != "1.3.0" || second.Ecosystem != "npm" || !second.Until.IsZero() {
+		t.Errorf("second entry = %+v", second)
+	}
+}
+
+func TestParseEmpty(t *testing.T) {
+	for _, in := range []string{"", "# nothing yet\n", "---\n"} {
+		c, err := Parse("c.yml", []byte(in))
+		if err != nil || c.FailOnValue() != "none" || len(c.Ignore) != 0 || !c.Licenses.Empty() {
+			t.Errorf("%q: %+v, %v", in, c, err)
+		}
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"fail-on: high\nfial-on-flags: [typosquat]\n", `c.yml:2: unknown key "fial-on-flags" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)`},
+		{"licenses:\n  allow: [MIT]\n  denny: [GPL-3.0-only]\n", `c.yml:3: unknown key "denny" in licenses (known keys: allow, deny)`},
+		{"ignore:\n  - id: X\n    reason: r\n    expiry: 2027-01-01\n", `c.yml:4: unknown key "expiry" in an ignore entry`},
+		{"ignore:\n  - id: GHSA-1\n", "c.yml:2: the ignore entry for GHSA-1 needs a reason"},
+		{"ignore:\n  - id: GHSA-1\n    reason: \"\"\n", "needs a reason"},
+		{"ignore:\n  - reason: r\n", "needs an id (a vulnerability) or a package"},
+		{"ignore:\n  - id: X\n    version: 1.0.0\n    reason: r\n", "with a version needs a package"},
+		{"ignore:\n  - id: X\n    reason: r\n    expires: 31/01/2027\n", `c.yml:4: expires "31/01/2027" is not a date like 2027-01-31`},
+		{"ignore:\n  - package: x\n    ecosystem: maven\n    reason: r\n", `unknown ecosystem "maven"`},
+		{"ignore:\n  id: X\n", "ignore must be a list"},
+		{"fail-on: severe\n", `c.yml:1: fail-on: unknown severity "severe"`},
+		{"fail-on: high,typosquat\n", "fail-on takes one severity; put flags under fail-on-flags"},
+		{"fail-on: typosquat\n", "put flags under fail-on-flags"},
+		{"fail-on: [high]\n", "fail-on must be a single value"},
+		{"fail-on-flags: typosquat\n", "fail-on-flags must be a list"},
+		{"fail-on-flags:\n  - typosquat\n  - typo\n", `c.yml:3: unknown flag "typo"`},
+		{"fail-on-flags: [license-denied]\n", "no licenses section"},
+		{"fail-on: high\nfail-on: low\n", `c.yml:2: key "fail-on" is repeated`},
+		{"- a\n- b\n", "the top level must be a mapping"},
+		{"fail-on: [\n", "c.yml: line 1:"},
+	}
+	for _, c := range cases {
+		_, err := Parse("c.yml", []byte(c.in))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: error %v, want %q", c.in, err, c.want)
+		}
+	}
+}
+
+func TestActiveIgnores(t *testing.T) {
+	c, err := Parse(".depdelta.yml", []byte(full))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		now     time.Time
+		active  int
+		expired bool
+	}{
+		{time.Date(2027, 1, 30, 12, 0, 0, 0, time.UTC), 2, false},
+		// The expiry day itself still applies, to its last second.
+		{time.Date(2027, 1, 31, 23, 59, 59, 0, time.UTC), 2, false},
+		{time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), 1, true},
+	}
+	for _, tc := range cases {
+		active, warnings := c.ActiveIgnores(tc.now)
+		if len(active) != tc.active || (len(warnings) > 0) != tc.expired {
+			t.Errorf("%v: %d active, warnings %q", tc.now, len(active), warnings)
+		}
+		if tc.expired {
+			want := ".depdelta.yml:9: ignore entry for GHSA-35jh-r3h4-6jhm expired on 2027-01-31 and no longer applies (reason was: only used at build time)"
+			if warnings[0] != want {
+				t.Errorf("warning = %q\nwant      %q", warnings[0], want)
+			}
+			if active[0].Package != "left-pad" {
+				t.Errorf("wrong entry kept: %+v", active[0])
+			}
+		}
+	}
+}
+
+func TestFind(t *testing.T) {
+	dir := t.TempDir()
+	if p, err := Find(dir); p != "" || err != nil {
+		t.Errorf("empty dir: %q, %v", p, err)
+	}
+	alt := filepath.Join(dir, ".depdelta.yaml")
+	if err := os.WriteFile(alt, []byte("fail-on: low\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := Find(dir); p != alt || err != nil {
+		t.Errorf(".yaml: %q, %v", p, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".depdelta.yml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Find(dir); err == nil || !strings.Contains(err.Error(), "keep one") {
+		t.Errorf("both files: %v", err)
+	}
+	c, err := Load(alt, ".depdelta.yaml")
+	if err != nil || c.FailOn != "low" || c.Path != ".depdelta.yaml" {
+		t.Errorf("Load: %+v, %v", c, err)
+	}
+}
