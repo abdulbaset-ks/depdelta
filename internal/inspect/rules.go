@@ -3,9 +3,11 @@ package inspect
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -46,7 +48,14 @@ type Finding struct {
 	Snippet string `json:"snippet,omitempty"`
 	// InstallTime is true when the code runs during installation.
 	InstallTime bool `json:"install_time,omitempty"`
+	// Region numbers the RegionSize slice of the file the finding is in.
+	// Bundlers merge unrelated modules into one big file, so behaviors only
+	// count as "together" when they are in the same region.
+	Region int `json:"-"`
 }
+
+// RegionSize is the span within which findings in one file are related.
+const RegionSize = 64 << 10
 
 // pattern is a regular expression plus cheap keywords: the expression runs
 // only on files containing at least one keyword (compared in lower case).
@@ -116,11 +125,11 @@ var reservedNets = []netip.Prefix{
 // expression only runs on a window around each keyword hit, which keeps
 // large and minified files fast. Every pattern matches within a few hundred
 // bytes, so the window loses nothing.
-func (p pattern) find(text, lower []byte) int {
+func (p pattern) find(text, lower []byte, from int) int {
 	const window = 512
 	best := -1
 	for _, n := range p.needles {
-		for i, hits := 0, 0; i < len(lower) && hits < 200; hits++ {
+		for i, hits := from, 0; i < len(lower) && hits < 200; hits++ {
 			j := bytes.Index(lower[i:], n)
 			if j < 0 {
 				break
@@ -227,7 +236,7 @@ var jsPatterns = pats(
 	pat(RuleEnvHarvest, "process.env)|process.env ", `Object\.(?:keys|entries|values|assign)\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)(?:[^.]|$|\.(?:map|forEach|reduce|join))`),
 	pat(RuleEnvHarvest, "process.env)|process.env ", `\bfor\s*\(\s*(?:const|let|var)?\s*\w+\s+in\s+process\.env\s*\)`),
 	pat(RuleEnvHarvest, "process[", `(?:JSON\.stringify|Object\.(?:keys|entries|values))\(\s*process\[\s*['"]env['"]\s*\]`),
-	pat(RuleObfuscated, "require(", `require\(\s*(?:Buffer\.from|atob|String\.fromCharCode|Buffer\[|\[)\s*\(?|require\(\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"]`),
+	pat(RuleObfuscated, "require(", `require\(\s*(?:Buffer\.from|atob|String\.fromCharCode|Buffer\[|\[)\s*\(?|require\(\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"]`),
 	pat(RuleDecode, "atob(|base64'|base64\"|hex'|hex\"", `\batob\s*\(|Buffer\.from\([^)]{1,400}?,\s*['"](?:base64|hex)['"]\s*\)`),
 	pat(RuleBackground, "detached", `\bdetached\s*:\s*(?:true|!0)`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `\bos\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
@@ -414,9 +423,9 @@ func (s *scanner) add(f Finding) {
 	if s.seen == nil {
 		s.seen = map[string]bool{}
 	}
-	key := string(f.Rule) + "\x00" + f.File
+	key := fmt.Sprintf("%s\x00%s\x00%d", f.Rule, f.File, f.Region)
 	if s.seen[key] {
-		return // one finding per rule per file is enough
+		return // one finding per rule per file region is enough
 	}
 	s.seen[key] = true
 	s.findings = append(s.findings, f)
@@ -501,33 +510,31 @@ func (s *scanner) file(f File) {
 	}
 	text := f.Data
 	lower := bytes.ToLower(text)
+	lines := newLineIndex(text)
+	add := func(rule Rule, off int) {
+		line, snippet := lines.at(off)
+		s.add(Finding{Rule: rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install, Region: off / RegionSize})
+	}
 	for _, p := range set {
-		off := p.find(text, lower)
-		if off < 0 {
-			continue
+		for off := p.find(text, lower, 0); off >= 0; off = p.find(text, lower, (off/RegionSize+1)*RegionSize) {
+			add(p.rule, off)
 		}
-		line, snippet := lineAt(text, off)
-		s.add(Finding{Rule: p.rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
 	}
 	if l == langJS {
 		if off, n := countObfuscatorIdents(text); n >= 40 {
-			line, snippet := lineAt(text, off)
-			s.add(Finding{Rule: RuleObfuscated, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+			add(RuleObfuscated, off)
 		}
-	}
-	if off, n := countHexEscapeRuns(text); n >= 30 && l == langJS {
-		line, snippet := lineAt(text, off)
-		s.add(Finding{Rule: RuleObfuscated, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+		if off, n := countHexEscapeRuns(text); n >= 30 {
+			add(RuleObfuscated, off)
+		}
 	}
 	if l == langJS || l == langPy {
 		if off := findHiddenCode(text); off >= 0 {
-			line, snippet := lineAt(text, off)
-			s.add(Finding{Rule: RuleHidden, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+			add(RuleHidden, off)
 		}
 	}
 	if off := findEncodedBlob(text); off >= 0 {
-		line, snippet := lineAt(text, off)
-		s.add(Finding{Rule: RuleEncoded, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+		add(RuleEncoded, off)
 	}
 }
 
@@ -657,8 +664,28 @@ func isAlnum(c byte) bool {
 }
 func isWord(c byte) bool { return isAlnum(c) || c == '_' || c == '$' }
 
-func lineAt(text []byte, off int) (int, string) {
-	line := bytes.Count(text[:off], []byte("\n")) + 1
+// lineIndex maps offsets to line numbers, counting newlines once.
+type lineIndex struct {
+	text   []byte
+	starts []int // offsets of line starts, built on first use
+}
+
+func newLineIndex(text []byte) *lineIndex { return &lineIndex{text: text} }
+
+func (li *lineIndex) at(off int) (int, string) {
+	if li.starts == nil {
+		li.starts = []int{0}
+		for i, c := range li.text {
+			if c == '\n' {
+				li.starts = append(li.starts, i+1)
+			}
+		}
+	}
+	line := sort.SearchInts(li.starts, off+1) // first start after off
+	return line, snippetAt(li.text, off)
+}
+
+func snippetAt(text []byte, off int) string {
 	start := bytes.LastIndexByte(text[:off], '\n') + 1
 	end := bytes.IndexByte(text[off:], '\n')
 	if end < 0 {
@@ -671,7 +698,7 @@ func lineAt(text []byte, off int) (int, string) {
 		start = max(start, off-60)
 		end = min(end, off+100)
 	}
-	return line, shorten(string(text[start:end]))
+	return shorten(string(text[start:end]))
 }
 
 func shorten(s string) string {

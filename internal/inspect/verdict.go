@@ -46,6 +46,9 @@ func collect(findings []Finding) facts {
 		if i := strings.Index(file, " ("); i >= 0 {
 			file = file[:i] // "package.json (postinstall)"
 		}
+		if x.Region > 0 {
+			file += fmt.Sprintf("#%d", x.Region)
+		}
 		if f.byFile[file] == nil {
 			f.byFile[file] = map[Rule]bool{}
 		}
