@@ -19,7 +19,7 @@ The SARIF file lists what the change **introduces**, the same things
 - each new known vulnerability, one result per package;
 - each supply-chain flag: `malicious-code`, `typosquat`, `provenance-lost`,
   `suspicious-code`, `new-publisher`, `install-script`, `recent`,
-  `license-changed` and `deprecated`.
+  `license-changed`, `deprecated` and `license-denied`.
 
 Vulnerabilities that were already present before the change, resolved
 vulnerabilities and major version bumps are not included.
@@ -107,6 +107,7 @@ the upload fails there; the comment fallback and job summary still work.
 | `recent` | note | 2.0 | The version was published within `--min-age`. |
 | `license-changed` | note | | The declared license differs from the previous version. |
 | `deprecated` | note | | The version is deprecated by its maintainers. |
+| `license-denied` | warning | | The license is not accepted by the repository config. |
 
 ## Limits
 

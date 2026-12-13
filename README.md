@@ -69,9 +69,9 @@ Or download a prebuilt binary for Linux, macOS or Windows from the
 [releases page](https://github.com/abdulbaset-ks/depdelta/releases), or build
 from a clone with `go build ./cmd/depdelta`.
 
-From v0.3.0, each release has a `checksums.txt` with the SHA-256 of every
-archive, and a signed build provenance attestation for every archive and for
-`checksums.txt`. To check a download:
+Each release has a `checksums.txt` with the SHA-256 of every archive. From
+v0.3.0, each archive and `checksums.txt` also has a signed build provenance
+attestation. To check a download:
 
 ```sh
 sha256sum --ignore-missing -c checksums.txt

@@ -21,7 +21,7 @@ func TestEcosystemFixtures(t *testing.T) {
 				"i18n@1.14.1", "loofah@2.22.0", "mini_portile2@2.8.5", "nokogiri@1.16.0", "racc@1.7.3", "rack@3.0.9",
 				"rails-html-sanitizer@1.6.0", "sqlite3@1.7.0",
 			},
-			warnings: []string{"skipped 2 gems from git or local paths"},
+			warnings: []string{"skipped 2 gems from git, local paths or plugin sources"},
 		},
 		{
 			file: "gemfile/old/Gemfile.lock", eco: RubyGems,
@@ -245,5 +245,38 @@ func TestEcosystemParseErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.msg) {
 			t.Errorf("%s %q: error %v, want one containing %q", c.format, c.data, err, c.msg)
 		}
+	}
+}
+
+func TestGemfilePrivateServer(t *testing.T) {
+	data := []byte(`GEM
+  remote: https://rubygems.org/
+  specs:
+    rack (3.0.9)
+
+GEM
+  remote: https://gems.example.com/private/
+  specs:
+    secret (1.0.0)
+    other (2.0.0)
+
+PLUGIN SOURCE
+  remote: https://rubygems.org/
+  specs:
+    bundler-plugin (0.1.0)
+
+DEPENDENCIES
+  rack
+`)
+	lf, err := Parse("Gemfile.lock", FormatGemfile, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lf.Packages) != 1 || lf.Packages[0].Name != "rack" {
+		t.Errorf("packages: %+v", lf.Packages)
+	}
+	want := []string{"skipped 1 gem from git, local paths or plugin sources", `skipped 2 gems from the gem server "gems.example.com", which is not rubygems.org`}
+	if strings.Join(lf.Warnings, "\n") != strings.Join(want, "\n") {
+		t.Errorf("warnings: %q", lf.Warnings)
 	}
 }

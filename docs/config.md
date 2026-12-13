@@ -97,8 +97,8 @@ vulnerability or the findings of a package, and must say why.
 |---|---|---|
 | `id` | `id` or `package` | A vulnerability id. Aliases count too: `CVE-2024-1234` also ignores the `GHSA-` record for the same flaw. |
 | `package` | `id` or `package` | A package name. With `id`, the vulnerability is ignored only in this package; without, every finding of the package is (vulnerabilities and every flag, including `malicious-code`, `install-script` and `license-denied`). |
-| `version` | no | Only this version of `package` (the version the change brings in). |
-| `ecosystem` | no | Only in this ecosystem: `npm`, `PyPI`, `Go` or `crates.io`. |
+| `version` | no | Only this version of `package` (the version the change brings in). The entry then covers only a change that brings in exactly this version. |
+| `ecosystem` | no | Only in this ecosystem: `npm`, `PyPI`, `Go`, `crates.io`, `RubyGems`, `Packagist`, `NuGet` or `Maven`. |
 | `reason` | yes | Why it is safe to ignore. Shown in every report. |
 | `expires` | no | The last day the entry applies, as `YYYY-MM-DD` (UTC). |
 
@@ -182,6 +182,9 @@ depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-01-31
 The config is read from the working tree, which in a pull request is the
 pull request's own version. A pull request can therefore change the policy
 it is checked against, for example by adding an ignore entry for its own
-package. The ignored note in the report makes this visible; treat changes to
+package. With `--base` (as in the action), the report says plainly when the
+change adds, edits or deletes `.depdelta.yml`, and the ignored note lists
+every finding the config hid. Failure messages name the file the policy came
+from. Still, treat changes to
 `.depdelta.yml` like changes to CI configuration, for example with a
 `CODEOWNERS` entry.

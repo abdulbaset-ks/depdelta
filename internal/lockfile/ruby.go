@@ -2,6 +2,9 @@ package lockfile
 
 import (
 	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +23,8 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	inSpecs := false
 	known := false
 	other := 0
+	private := map[string]int{} // gems from other gem servers, by host
+	remote := ""
 	for i, raw := range lines(data) {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -28,9 +33,14 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			section = strings.TrimSpace(raw)
 			known = known || gemfileSections[section]
 			inSpecs = false
+			remote = ""
 			continue
 		}
-		if section != "GEM" && section != "GIT" && section != "PATH" {
+		if section != "GEM" && section != "GIT" && section != "PATH" && section != "PLUGIN SOURCE" {
+			continue
+		}
+		if r, ok := strings.CutPrefix(raw, "  remote: "); ok {
+			remote = strings.TrimSpace(r)
 			continue
 		}
 		if raw == "  specs:" {
@@ -46,7 +56,13 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			return nil, nil, fmt.Errorf("line %d: cannot read gem name and version from %q", i+1, raw)
 		}
 		if section != "GEM" {
-			other++ // from a git repository or a local path, not rubygems.org
+			other++ // from a git repository, a local path or a plugin source
+			continue
+		}
+		if host, public := rubygemsRemote(remote); !public {
+			// A private gem server: the same name on rubygems.org may be a
+			// different gem, so its advisories do not apply.
+			private[host]++
 			continue
 		}
 		pkgs = append(pkgs, Package{Name: name, Version: version})
@@ -56,9 +72,35 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	}
 	var warnings []string
 	if other > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from git or local paths", plural(other, "gem")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s from git, local paths or plugin sources", plural(other, "gem")))
+	}
+	hosts := make([]string, 0, len(private))
+	for h := range private {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		warnings = append(warnings, fmt.Sprintf("skipped %s from the gem server %s, which is not rubygems.org", plural(private[h], "gem"), h))
 	}
 	return pkgs, warnings, nil
+}
+
+// rubygemsRemote reports whether a GEM section's remote is rubygems.org, and
+// otherwise names its host. A section without a remote counts as
+// rubygems.org.
+func rubygemsRemote(remote string) (host string, public bool) {
+	if remote == "" {
+		return "", true
+	}
+	u, err := url.Parse(remote)
+	if err != nil || u.Host == "" {
+		return strconv.QuoteToASCII(remote), false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "rubygems.org", "www.rubygems.org", "index.rubygems.org":
+		return "", true
+	}
+	return strconv.QuoteToASCII(u.Hostname()), false
 }
 
 // parseGemSpec reads "name (version)". Gems built for one platform carry it

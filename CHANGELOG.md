@@ -36,8 +36,8 @@ All notable changes to this project are documented here. This project follows
 - New lockfiles: `Gemfile.lock`/`gems.locked` (RubyGems), `composer.lock`
   (Packagist), `packages.lock.json` (NuGet), `bun.lock` (npm, inspected like
   npm) and `gradle.lockfile` (Maven).
-- Releases come with `checksums.txt` and signed build provenance attestations;
-  workflow actions are pinned to commit SHAs. See [docs/verify.md](docs/verify.md).
+- Releases come with signed build provenance attestations for every archive
+  and for `checksums.txt`; workflow actions are pinned to commit SHAs. See [docs/verify.md](docs/verify.md).
 - Fixed versions from OSV `GIT` ranges (commit hashes) are no longer shown.
 
 ## 0.2.0 - 2026-12-13
