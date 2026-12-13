@@ -234,7 +234,8 @@ func command(t tool, name, ver, installed string, transitive, several bool) (cmd
 		return "yarn up " + name + "@" + ver, ""
 	case lockfile.ToolPnpm:
 		if transitive {
-			return "pnpm update " + name, override(`a "pnpm.overrides"`)
+			// Without --depth, pnpm update only looks at direct dependencies.
+			return "pnpm update --depth Infinity " + name, override(`a "pnpm.overrides"`)
 		}
 		return "pnpm update " + name + "@" + ver, ""
 	case lockfile.ToolPip:

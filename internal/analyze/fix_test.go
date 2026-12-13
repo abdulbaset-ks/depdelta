@@ -92,7 +92,7 @@ func TestCommand(t *testing.T) {
 		{lockfile.ToolYarnBerry, false, "lodash", "4.17.21", "yarn up lodash@4.17.21", false},
 		{lockfile.ToolYarnBerry, true, "lodash", "4.17.21", "yarn up -R lodash", true},
 		{lockfile.ToolPnpm, false, "lodash", "4.17.21", "pnpm update lodash@4.17.21", false},
-		{lockfile.ToolPnpm, true, "lodash", "4.17.21", "pnpm update lodash", true},
+		{lockfile.ToolPnpm, true, "lodash", "4.17.21", "pnpm update --depth Infinity lodash", true},
 		{lockfile.ToolPip, false, "requests", "2.32.0", `pip install "requests>=2.32.0"`, true},
 		{lockfile.ToolPoetry, false, "requests", "2.32.0", "poetry update requests", true},
 		{lockfile.ToolUv, true, "idna", "3.7", "uv lock --upgrade-package idna==3.7", false},
