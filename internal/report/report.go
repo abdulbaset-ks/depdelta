@@ -1,0 +1,227 @@
+// Package report renders analysis results as text, Markdown or JSON.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/abdulbaset-ks/depdelta/internal/analyze"
+	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/version"
+)
+
+// Summary counts what a result contains.
+type Summary struct {
+	Files      int            `json:"files"`
+	Changes    int            `json:"changes"`
+	ByKind     map[string]int `json:"by_kind"`
+	Introduced map[string]int `json:"introduced_vulns_by_severity"`
+	// IntroducedTotal counts distinct vulnerabilities per package.
+	IntroducedTotal int            `json:"introduced_vulns"`
+	Resolved        int            `json:"resolved_vulns"`
+	Remaining       int            `json:"remaining_vulns"`
+	Flagged         int            `json:"flagged_changes"`
+	ByFlag          map[string]int `json:"by_flag"`
+}
+
+// Summarize counts a result.
+func Summarize(r *analyze.Result) Summary {
+	s := Summary{Files: len(r.Files), ByKind: map[string]int{}, Introduced: map[string]int{}, ByFlag: map[string]int{}}
+	for _, f := range r.Files {
+		for _, c := range f.Changes {
+			s.Changes++
+			s.ByKind[string(c.Kind)]++
+			for _, v := range c.Introduced {
+				s.Introduced[v.Severity.String()]++
+				s.IntroducedTotal++
+			}
+			s.Resolved += len(c.Resolved)
+			s.Remaining += len(c.Remaining)
+			if attention(c) {
+				s.Flagged++
+			}
+			for _, fl := range c.Flags {
+				s.ByFlag[string(fl)]++
+			}
+		}
+	}
+	return s
+}
+
+// attention reports whether a change deserves a reviewer's eye. A major
+// version bump alone is informational.
+func attention(c analyze.Change) bool {
+	for _, f := range c.Flags {
+		if f != analyze.FlagMajor {
+			return true
+		}
+	}
+	return false
+}
+
+// Data is everything a report shows.
+type Data struct {
+	Result     *analyze.Result
+	Violations []string
+	// Policy is the --fail-on value, for display.
+	Policy string
+	// MinAge is the --min-age setting, for display.
+	MinAge time.Duration
+	Now    time.Time
+}
+
+// JSON writes the machine-readable report.
+func JSON(w io.Writer, d Data) error {
+	out := struct {
+		SchemaVersion int               `json:"schema_version"`
+		Tool          map[string]string `json:"tool"`
+		Summary       Summary           `json:"summary"`
+		Failed        bool              `json:"failed"`
+		Violations    []string          `json:"violations"`
+		*analyze.Result
+	}{
+		SchemaVersion: 1,
+		Tool:          map[string]string{"name": "depdelta", "version": version.Version},
+		Summary:       Summarize(d.Result),
+		Failed:        len(d.Violations) > 0,
+		Violations:    append([]string{}, d.Violations...),
+		Result:        d.Result,
+	}
+	if out.Result.Files == nil {
+		r := *out.Result
+		r.Files = []analyze.File{}
+		out.Result = &r
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(out)
+}
+
+// ---- shared helpers ----
+
+var severityOrder = []string{"critical", "high", "moderate", "low", "unknown"}
+
+func severityCounts(m map[string]int) string {
+	var parts []string
+	for _, s := range severityOrder {
+		if n := m[s]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, s))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+var kindOrder = []diff.Kind{diff.Added, diff.Upgraded, diff.Downgraded, diff.Changed, diff.Removed}
+
+func kindCounts(m map[string]int) string {
+	var parts []string
+	for _, k := range kindOrder {
+		if n := m[string(k)]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, k))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func fileKinds(f analyze.File) map[string]int {
+	m := map[string]int{}
+	for _, c := range f.Changes {
+		m[string(c.Kind)]++
+	}
+	return m
+}
+
+// versions renders the version transition of a change.
+func versions(c analyze.Change) string {
+	from, to := strings.Join(c.From, ", "), strings.Join(c.To, ", ")
+	switch c.Kind {
+	case diff.Added:
+		return to
+	case diff.Removed:
+		return from
+	}
+	return from + " → " + to
+}
+
+// plural formats a count with an English noun: 1 change, 2 changes,
+// 2 vulnerabilities.
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, word)
+	}
+	if strings.HasSuffix(word, "y") && !strings.HasSuffix(word, "ey") {
+		return fmt.Sprintf("%d %sies", n, strings.TrimSuffix(word, "y"))
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// age renders how long ago t was, coarsely.
+func age(now, t time.Time) string {
+	d := now.Sub(t)
+	switch {
+	case d < time.Hour:
+		return "less than an hour ago"
+	case d < 48*time.Hour:
+		return plural(int(d.Hours()), "hour") + " ago"
+	}
+	return plural(int(d.Hours()/24), "day") + " ago"
+}
+
+// flagNote explains a flag in a few words.
+func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
+	switch f {
+	case analyze.FlagInstallScript:
+		return "runs an install script"
+	case analyze.FlagRecent:
+		if c.PublishedAt != nil {
+			return "published " + age(now, *c.PublishedAt)
+		}
+		return "published very recently"
+	case analyze.FlagLicenseChanged:
+		return fmt.Sprintf("license changed: %s → %s", c.PreviousLicense, c.License)
+	case analyze.FlagDeprecated:
+		return "deprecated by its maintainers"
+	case analyze.FlagMajor:
+		return "major version bump"
+	}
+	return string(f)
+}
+
+func otherFlags(c analyze.Change) []analyze.Flag {
+	var out []analyze.Flag
+	for _, f := range c.Flags {
+		if f != analyze.FlagVulnerable {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func fixedNote(v analyze.Vuln) string {
+	if len(v.Fixed) == 0 {
+		return "no fix available"
+	}
+	return "fixed in " + strings.Join(v.Fixed, ", ")
+}
+
+func vulnTitle(v analyze.Vuln) string {
+	s := v.Summary
+	if s == "" {
+		s = "(no summary)"
+	}
+	return s
+}
+
+func sortedFlagCounts(m map[string]int) []string {
+	var out []string
+	for _, f := range analyze.AllFlags {
+		if n := m[string(f)]; n > 0 && f != analyze.FlagVulnerable {
+			out = append(out, fmt.Sprintf("%d %s", n, f))
+		}
+	}
+	return out
+}
