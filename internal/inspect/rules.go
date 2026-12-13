@@ -36,6 +36,9 @@ const (
 	RuleOddVersion   Rule = "odd-version"    // a placeholder version like 99.9.9, typical of dependency confusion
 	RuleHidden       Rule = "hidden-code"    // code pushed off-screen after a long run of spaces
 	RuleSelfPublish  Rule = "self-publish"   // publishes packages itself (worms and spam)
+	RuleDrop         Rule = "drop-file"      // writes a binary file or a file into a temp folder
+	RuleTempExec     Rule = "temp-program"   // names a program inside a temp folder (/tmp/x.pyz, %TEMP%\\x.exe)
+	RuleXor          Rule = "xor-decrypt"    // decrypts bytes with a repeating XOR key
 	RuleDependency   Rule = "dependency"     // a declared runtime dependency (Snippet is its name)
 	RuleVersion      Rule = "version"        // the declared version (Snippet), for comparing releases
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
@@ -217,6 +220,8 @@ var generic = join(
 		pat(RuleDownloadExec, "certutil|bitsadmin", `(?i)certutil(?:\.exe)?\s+-urlcache|bitsadmin(?:\.exe)?\s+/transfer`),
 		pat(RulePersistence, "crontab|/etc/cron.|currentversion|schtasks|launchagents|startup|authorized_keys|createshortcut", `(?i)\bcrontab\s+-|/etc/cron\.|\\+CurrentVersion\\+Run\b|schtasks(?:\.exe)?\s+/create|Library/LaunchAgents|Start Menu[\\/]+Programs[\\/]+Startup|\.ssh/authorized_keys|\.CreateShortcut\(`),
 		pat(RuleDecodeExec, "base64", `(?i)\bbase64\s+(?:-d|--decode|-D)\b[^\n]{0,60}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`),
+		pat(RuleTempExec, "/tmp/|/dev/shm/|temp|tmpdir", `(?i)['"\x60](?:/tmp/|/var/tmp/|/dev/shm/|%TEMP%[\\/]|%APPDATA%[\\/]|[A-Z]:\\{1,2}Windows\\{1,2}Temp\\{1,2}|AppData\\{1,2}Local\\{1,2}Temp\\{1,2})[^'"\x60\n]{0,80}\.(?:pyz|pyc|sh|exe|bin|elf|dll|so|vbs|ps1|bat|cmd|scr|jar|run)['"\x60]`),
+		pat(RuleNetwork, "curl|wget", `[\[(,]\s*['"](?:curl|wget)(?:\.exe)?['"]\s*[,\])]`),
 		pat(RuleSelfPublish, "npm publish", `(?:exec(?:Sync)?|spawn(?:Sync)?|system|run|call|check_output|Popen)\s*\(\s*[\[(]?\s*['"\x60]npm\s+publish\b`),
 		pat(RuleLOLBin, "rundll32|regsvr32|mshta", `(?i)\b(?:rundll32|regsvr32|mshta)(?:\.exe)?\b`),
 		pat(RuleBackground, "nohup|setsid", `(?i)\b(?:nohup|setsid)\s+[^\n]{1,200}&`),
@@ -241,6 +246,8 @@ var jsPatterns = pats(
 	pat(RuleEnvHarvest, "process[", `(?:JSON\.stringify|Object\.(?:keys|entries|values))\(\s*process\[\s*['"]env['"]\s*\]`),
 	pat(RuleObfuscated, "require(", `require\(\s*(?:Buffer\.from|atob|String\.fromCharCode|Buffer\[|\[)\s*\(?|require\(\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"]`),
 	pat(RuleDecode, "atob(|base64'|base64\"|hex'|hex\"", `\batob\s*\(|Buffer\.from\([^)]{1,400}?,\s*['"](?:base64|hex)['"]\s*\)`),
+	pat(RuleDrop, "writefile|createwritestream", `\bfs\.(?:writeFileSync|writeFile|createWriteStream)\s*\([^)]{0,200}(?:tmpdir\(\)|\.exe|\.dll|\.sh['"\x60]|\.node['"\x60]|chmod|0o?7[57]5|['"\x60]/tmp/)|\bfs\.chmodSync\s*\([^)]{0,120},\s*(?:0o?7[57]5|['"]7[57]5['"])`),
+	pat(RuleXor, "charcodeat", `\.charCodeAt\([^)]*\)\s*\^\s*\w+(?:\.charCodeAt)?\s*\(?\s*\w*\s*%\s*\w+\.length|\^\s*\w+\[\s*\w+\s*%\s*\w+\.length\s*\]`),
 	pat(RuleBackground, "detached", `\bdetached\s*:\s*(?:true|!0)`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `\bos\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `require\(\s*['"](?:node:)?os['"]\s*\)\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
@@ -254,7 +261,8 @@ var pyPatterns = pats(
 	pat(RuleNetwork, "socket|requests|urllib|http.client|httpx|aiohttp|ftplib|smtplib|paramiko|websocket", `(?m)^\s*(?:import|from)\s+(?:socket|requests|urllib\d?|urllib\.request|http\.client|httpx|aiohttp|urllib3|ftplib|smtplib|paramiko|websocket)\b`),
 	pat(RuleNetwork, "urlopen|requests.", `\burlopen\s*\(|\brequests\.(?:get|post|put)\s*\(`),
 	pat(RuleExec, "subprocess", `\bsubprocess\.(?:Popen|call|run|check_output|check_call|getoutput|getstatusoutput)\b`),
-	pat(RuleExec, "subprocess", `(?m)^\s*from\s+subprocess\s+import\b`),
+	pat(RuleExec, "subprocess", `(?m)^\s*from\s+subprocess\s+import\b|^\s*import\s+(?:[\w.]+\s*,\s*)*subprocess\s+as\s+\w+|__import__\(\s*['"]subprocess['"]\s*\)`),
+	pat(RuleExec, ".popen(|.run(|.call(|.check_output(", `\b_\w*\.(?:Popen|run|call|check_output|check_call)\s*\(\s*\[`),
 	pat(RuleExec, "os.system|os.popen|os.exec|os.spawn|os.startfile", `\bos\.(?:system|popen|exec[lv]p?e?|spawn[lv]p?e?|startfile)\s*\(`),
 	pat(RuleExec, "pty.spawn", `\bpty\.spawn\b`),
 	pat(RuleEnvHarvest, "os.environ", `(?:json\.dumps|str|repr|base64\.b64encode)\(\s*(?:dict\(\s*)?os\.environ\s*\)|json\.dumps\(\s*dict\(\s*os\.environ|json\.dumps\(\s*\{[^\n]{0,300}?:\s*(?:dict\(\s*)?os\.environ\s*\)?\s*[,}]`),
@@ -266,7 +274,9 @@ var pyPatterns = pats(
 	pat(RuleDynamicCode, "exec(|eval(|exec (|eval (", `(?m)(?:^|[^.\w])(?:exec|eval)\s*\(`),
 	pat(RuleDownloadExec, "urlopen|requests.get|httpx.get", `\bexec\s*\(\s*[\w.]*(?:urlopen|requests\.get|httpx\.get)\s*\(`),
 	pat(RuleDecode, "b64decode|b32decode|b85decode|fromhex|decompress|codecs.decode", `\bb(?:64|32|85)decode\s*\(|\bbytes\.fromhex\s*\(|\b(?:zlib|lzma|bz2)\.decompress\s*\(|\bcodecs\.decode\s*\(`),
-	pat(RuleBackground, "start_new_session|detached_process|creationflags", `start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW`),
+	pat(RuleDrop, "'wb'|\"wb\"|chmod", `\bopen\([^)\n]{1,200},\s*['"]wb\+?['"]|\bos\.chmod\([^)\n]{1,200},\s*0o?7[57]5|\bst\.S_IEXEC\b|stat\.S_IXUSR`),
+	pat(RuleXor, "^", `\^\s*\w+\[\s*\w+\s*%\s*len\(\s*\w+\s*\)\s*\]`),
+	pat(RuleBackground, "start_new_session|detached_process|creationflags", `creationflags\s*=\s*(?:0x0?8000000|0x00000008|134217728)|start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW`),
 	pat(RuleObfuscated, "pyarmor|lambda|__import__", `__pyarmor__|pyarmor_runtime|\bexec\(\(lambda\b|__import__\(\s*['"]\\x[0-9a-f]{2}`),
 )
 

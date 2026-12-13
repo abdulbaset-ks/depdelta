@@ -33,9 +33,16 @@ func loadDir(t *testing.T, dir string) []File {
 		if err != nil || d.IsDir() {
 			return nil
 		}
+		if strings.Contains(filepath.ToSlash(p), "/sources/") {
+			return nil // the dataset's copy of the clean upstream source, for reference
+		}
 		switch d.Name() {
-		case "package.json", "setup.py", "pyproject.toml", "PKG-INFO", "setup.cfg":
-			parent := filepath.Dir(p)
+		case "package.json", "setup.py", "pyproject.toml", "PKG-INFO", "setup.cfg", "METADATA":
+			rel, _ := filepath.Rel(dir, p)
+			parent := filepath.Join(dir, filepath.Dir(datasetPath(filepath.ToSlash(rel))))
+			if d.Name() == "METADATA" {
+				parent = filepath.Dir(parent) // the folder holding the .dist-info
+			}
 			if root == dir || len(parent) < len(root) {
 				root = parent
 			}
@@ -45,6 +52,9 @@ func loadDir(t *testing.T, dir string) []File {
 	var files []File
 	var total int64
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() && d.Name() == "sources" && p != root {
+			return filepath.SkipDir
+		}
 		if err != nil || d.IsDir() || !d.Type().IsRegular() || strings.HasPrefix(d.Name(), "package_info-") || d.Name() == ".source" {
 			return nil
 		}
@@ -60,11 +70,31 @@ func loadDir(t *testing.T, dir string) []File {
 		buf := make([]byte, min(info.Size(), DefaultLimits.MaxFile))
 		n, _ := f.Read(buf)
 		total += int64(n)
-		rel, _ := filepath.Rel(root, p)
+		rel, _ := filepath.Rel(dir, p)
+		norm := filepath.Join(dir, datasetPath(filepath.ToSlash(rel)))
+		rel, err = filepath.Rel(root, norm)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return nil
+		}
 		files = append(files, File{Path: filepath.ToSlash(rel), Size: info.Size(), Data: buf[:n]})
 		return nil
 	})
 	return files
+}
+
+// datasetPath undoes an artifact of some dataset samples, where each file
+// sits in a folder named after its own path: "pkg/__init__.py/pkg/__init__.py".
+func datasetPath(p string) string {
+	for i := 1; i < len(p); i++ {
+		if p[i] != '/' {
+			continue
+		}
+		head, tail := p[:i], p[i+1:]
+		if tail != "" && (head == tail || strings.HasSuffix(head, "/"+tail)) {
+			return head
+		}
+	}
+	return p
 }
 
 func loadArchive(t *testing.T, p string) []File {

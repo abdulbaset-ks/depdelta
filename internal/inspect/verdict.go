@@ -84,7 +84,7 @@ func rs(rules ...Rule) []Rule { return rules }
 
 // isEntryPoint reports a file that runs as soon as the package is imported.
 func isEntryPoint(file string) bool {
-	return file == "index.js" || strings.Count(file, "/") <= 1 && strings.HasSuffix(file, "/__init__.py")
+	return file == "index.js" || strings.HasSuffix(file, "/__init__.py") && strings.Count(file, "/") <= 2
 }
 
 func (f facts) has(rules ...Rule) bool {
@@ -158,6 +158,16 @@ var verdictRules = []rule{
 		}
 		return false
 	}},
+	{Malicious, "downloads a program and runs it", func(f facts) bool {
+		// Fetch, save, run, in one place, with a sign of hiding: a temp
+		// folder, a raw IP, decryption, a detached process. This is how the
+		// 2026 hijacks of popular PyPI packages delivered their payloads.
+		return f.same(rs(RuleNetwork, RuleIPURL), rs(RuleExec, RuleDynamicCode), rs(RuleDrop, RuleTempExec),
+			rs(RuleTempExec, RuleBackground, RuleIPURL, RuleXor, RuleDecode, RuleHidden))
+	}},
+	{Malicious, "decrypts a hidden payload and runs it", func(f facts) bool {
+		return f.same(rs(RuleXor), rs(RuleExec, RuleDynamicCode, RuleDrop), rs(RuleDecode, RuleNetwork, RuleIPURL, RuleEncoded))
+	}},
 	{Malicious, "uses a placeholder version and runs code at install time", func(f facts) bool {
 		return f.has(RuleOddVersion) && f.hook() && f.hookDoes(RuleNetwork, RuleExec, RuleSystemInfo, RuleEnvHarvest, RuleIPURL, RuleExfil, RuleDecode)
 	}},
@@ -182,6 +192,9 @@ var verdictRules = []rule{
 	}},
 	{Suspicious, "talks to a raw IP address", func(f facts) bool { return f.same(rs(RuleIPURL), rs(RuleNetwork, RuleExec)) }},
 	{Suspicious, "runs downloaded programs", func(f facts) bool { return f.has(RuleDownloadExec) }},
+	{Suspicious, "runs a program from a temporary folder", func(f facts) bool {
+		return f.same(rs(RuleTempExec), rs(RuleExec, RuleBackground))
+	}},
 	{Suspicious, "hides a large encoded blob next to code that runs it", func(f facts) bool {
 		return f.same(rs(RuleEncoded), rs(RuleDynamicCode, RuleExec))
 	}},
