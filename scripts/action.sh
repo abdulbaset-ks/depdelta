@@ -67,6 +67,18 @@ fi
 report="${RUNNER_TEMP:-/tmp}/depdelta-report.md"
 args+=(--output "$report")
 
+# Optional SARIF file for Code Scanning, written by the same run.
+sarif="${INPUT_SARIF:-}"
+if [[ "$sarif" == "true" ]]; then
+  sarif="${RUNNER_TEMP:-/tmp}/depdelta.sarif"
+elif [[ "$sarif" == "false" ]]; then
+  sarif=""
+fi
+if [[ -n "$sarif" ]]; then
+  mkdir -p "$(dirname -- "$sarif")"
+  args+=(--sarif "$sarif")
+fi
+
 # ---- run ----
 set +e
 "$bin" "${args[@]}" -- ${paths[@]+"${paths[@]}"}
@@ -82,6 +94,7 @@ failed=false
 {
   echo "failed=$failed"
   echo "report=$report"
+  echo "sarif=$sarif"
 } >> "${GITHUB_OUTPUT:-/dev/null}"
 cat "$report" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 

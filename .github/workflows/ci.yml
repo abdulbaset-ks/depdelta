@@ -70,11 +70,13 @@ jobs:
           base: HEAD~1
           fail-on: high
           comment: "false"
+          sarif: "true"
       - name: Check the result
         env:
           OUTCOME: ${{ steps.depdelta.outcome }}
           FAILED: ${{ steps.depdelta.outputs.failed }}
           REPORT: ${{ steps.depdelta.outputs.report }}
+          SARIF: ${{ steps.depdelta.outputs.sarif }}
         run: |
           set -x
           test "$OUTCOME" = failure
@@ -82,3 +84,5 @@ jobs:
           grep -q '<!-- depdelta -->' "$REPORT"
           grep -q 'demo/package-lock.json' "$REPORT"
           grep -q 'GHSA-' "$REPORT"
+          grep -q '"version": "2.1.0"' "$SARIF"
+          grep -q '"ruleId": "GHSA-' "$SARIF"

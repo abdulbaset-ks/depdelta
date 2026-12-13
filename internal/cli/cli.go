@@ -57,6 +57,7 @@ type options struct {
 	base, head  string
 	format      string
 	output      string
+	sarif       string
 	failOn      string
 	failOnSet   bool // --fail-on was given, so it overrides the config file
 	config      string
@@ -100,10 +101,11 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.SetOutput(env.Stderr)
 	fset.StringVar(&o.base, "base", "", "git revision to compare against (default HEAD when no files are given)")
 	fset.StringVar(&o.head, "head", "", "git revision with the changes (default: the working tree)")
-	fset.StringVar(&o.format, "format", "text", "output format: text, markdown or json")
+	fset.StringVar(&o.format, "format", "text", "output format: text, markdown, json or sarif")
 	fset.StringVar(&o.format, "f", "text", "shorthand for --format")
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
+	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
 	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-denied,\nlicense-changed, deprecated, major), comma-separated; overrides the config file")
 	fset.StringVar(&o.config, "config", "", "read the config from this file (default: .depdelta.yml in the repository root)")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
@@ -168,9 +170,9 @@ func parseInterspersed(fset *flag.FlagSet, args []string) ([]string, error) {
 
 func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	switch o.format {
-	case "text", "markdown", "md", "json":
+	case "text", "markdown", "md", "json", "sarif":
 	default:
-		return 0, fmt.Errorf("unknown --format %q (use text, markdown or json)", o.format)
+		return 0, fmt.Errorf("unknown --format %q (use text, markdown, json or sarif)", o.format)
 	}
 	switch o.color {
 	case "auto", "always", "never":
@@ -190,6 +192,12 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	policy, err := analyze.ParsePolicy(o.failOn)
 	if err != nil {
 		return 0, err
+	}
+	if o.sarif == "-" {
+		return 0, errors.New("--sarif needs a file name; use --format sarif to write SARIF to standard output")
+	}
+	if o.sarif != "" && o.output != "" && o.output != "-" && absPath(o.sarif, env.Dir) == absPath(o.output, env.Dir) {
+		return 0, errors.New("--sarif and --output name the same file; use --format sarif or a different file")
 	}
 	minAge, err := parseAge(o.minAge)
 	if err != nil {
@@ -264,6 +272,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		err = report.JSON(out, data)
 	case "markdown", "md":
 		err = report.Markdown(out, data)
+	case "sarif":
+		err = report.SARIF(out, data)
 	default:
 		color := o.color == "always" || (o.color == "auto" && file == nil && env.IsTerminal &&
 			env.Getenv("NO_COLOR") == "" && env.Getenv("TERM") != "dumb")
@@ -274,6 +284,11 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	}
 	if file != nil {
 		if err := file.Close(); err != nil {
+			return 0, err
+		}
+	}
+	if o.sarif != "" {
+		if err := writeSARIF(o.sarif, env.Dir, data); err != nil {
 			return 0, err
 		}
 	}
@@ -288,6 +303,28 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		return ExitFailed, nil
 	}
 	return ExitOK, nil
+}
+
+// writeSARIF writes the extra SARIF report asked for with --sarif, so one
+// run can make both a readable report and a Code Scanning upload.
+func writeSARIF(path, dir string, data report.Data) error {
+	f, err := os.Create(absPath(path, dir))
+	if err != nil {
+		return err
+	}
+	if err := report.SARIF(f, data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// absPath resolves a file name given on the command line against dir.
+func absPath(path, dir string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
 }
 
 // parseAge reads durations like "7d", "36h" or "0".
