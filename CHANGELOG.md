@@ -12,7 +12,8 @@ All notable changes to this project are documented here. This project follows
 - New detections: reverse shells, code fetched from the network and run,
   payloads loaded with `Module._compile`, droppers, XOR-decrypted payloads,
   strings hidden as number lists, recon commands, aliased `subprocess`
-  imports, and files started by install scripts.
+  imports, files started by install scripts, cryptocurrency miners, and
+  Python processes detached with `preexec_fn=os.setsid`.
 - The Python code that runs on import is found from `top_level.txt` or the
   package name.
 - More test folder names are skipped (`system_test`, `e2e`, `fuzz`, ...).

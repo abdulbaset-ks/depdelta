@@ -198,6 +198,9 @@ var verdictRules = []rule{
 	{Malicious, "decrypts a hidden payload and runs it", func(f facts) bool {
 		return f.same(rs(RuleXor), rs(RuleExec, RuleDynamicCode, RuleDrop), rs(RuleDecode, RuleNetwork, RuleIPURL, RuleEncoded))
 	}},
+	{Malicious, "starts a cryptocurrency miner", func(f facts) bool {
+		return f.same(rs(RuleMiner), rs(RuleExec, RuleBackground, RuleDownloadExec)) || f.hookDoes(RuleMiner)
+	}},
 	{Malicious, "uses a placeholder version and runs code at install time", func(f facts) bool {
 		return f.has(RuleOddVersion) && f.hook() && f.hookDoes(RuleNetwork, RuleExec, RuleSystemInfo, RuleEnvHarvest, RuleIPURL, RuleExfil, RuleDecode)
 	}},
@@ -207,6 +210,7 @@ var verdictRules = []rule{
 	}},
 	{Malicious, "publishes packages during installation, like a worm", func(f facts) bool { return f.hookDoes(RuleSelfPublish) }},
 	{Suspicious, "publishes npm packages by itself", func(f facts) bool { return f.has(RuleSelfPublish) }},
+	{Suspicious, "carries a cryptocurrency miner's settings (a wallet address or mining pool)", func(f facts) bool { return f.has(RuleMiner) }},
 	{Suspicious, "contains machine-obfuscated code", func(f facts) bool { return f.has(RuleObfuscated) }},
 	{Suspicious, "hides code off-screen after a long run of spaces", func(f facts) bool { return f.has(RuleHidden) }},
 	{Suspicious, "starts a Windows program malware uses to run payloads", func(f facts) bool { return f.same(rs(RuleLOLBin), rs(RuleExec)) }},

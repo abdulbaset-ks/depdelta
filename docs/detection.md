@@ -48,7 +48,7 @@ and real legitimate packages downloaded from npm and PyPI.
 | Hijacked npm releases, as a new package | 299 | 83% | 64% | 82% / 64% |
 | Hijacked npm releases, as an upgrade from the good version | 284 | 94% | 63% | 82% / 63% |
 | Malicious PyPI packages (new) | 398 | 87% | 71% | 83% / 68% |
-| Hijacked PyPI releases (new / upgrade) | 16 / 16 | 81% / 75% | 31% / 31% | 35% / 38%, 6% / 6% |
+| Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 35% / 38%, 6% / 6% |
 | Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
 | Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% | 0.3% / 0%, 0% / 0% |
 | Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0.3% | 0% / 0% | 4.0% / 0%, 0% / 0% |
@@ -65,8 +65,11 @@ Measured again on 2026-12-13 after these changes:
   (`eval` of a response, `exec(urlopen(...))`), payloads loaded with
   `Module._compile`, droppers that write a program to a temporary folder and
   start it, XOR-decrypted payloads, strings hidden as lists of numbers,
-  recon commands (`whoami`, `hostname`), aliased `subprocess` imports and
-  files that install scripts start.
+  recon commands (`whoami`, `hostname`), aliased `subprocess` imports,
+  files that install scripts start, cryptocurrency miners (a Monero wallet
+  address, a `stratum+tcp://` pool or the miner's `--donate-level` flag next
+  to code that starts a program) and Python processes detached with
+  `preexec_fn=os.setsid`.
 - The code that runs on `import` is now found from `top_level.txt` or the
   package name, not guessed from folder depth.
 - Samples that ship no code at all (empty placeholders, often name squats
@@ -99,8 +102,12 @@ suspicious alarms.
   package code, and a bundle matching a rule across distant parts), so it is
   not perfectly untouched. The fixes were general, not per package.
 - One hijacked PyPI release (ultralytics 8.3.41) used to be caught only
-  because a subpackage was wrongly treated as running on import; with that
-  fixed it is no longer flagged as a new package.
+  because a subpackage was wrongly treated as running on import. With that
+  fixed it was missed, until the miner and detached-process rules caught it
+  for the right reason: it starts a Monero miner. Those two rules changed no
+  other verdict in the evaluation, but they were written after studying this
+  sample, so the hijacked PyPI row is not an untouched measurement. With 16
+  samples, one sample moves that row by 6 points.
 - The dataset's authors note it leans toward what their own scanner detects.
 - Hijacked PyPI releases are few in the dataset and the weakest result.
 - Some "malicious" samples are spam packages or bare dependency-confusion

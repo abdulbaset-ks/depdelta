@@ -47,6 +47,7 @@ const (
 	RuleSocket       Rule = "raw-socket"     // opens a raw TCP connection
 	RuleCompile      Rule = "compile-module" // compiles a string into a module (Module._compile), hiding where code comes from
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
+	RuleMiner        Rule = "crypto-miner"   // carries a cryptocurrency miner's settings: a wallet address, a mining pool
 )
 
 // Finding is one occurrence of a rule.
@@ -233,6 +234,8 @@ var generic = join(
 		pat(RuleExec, "start-process", `(?i)\bStart-Process\b`),
 		pat(RuleLOLBin, "rundll32|regsvr32|mshta", `(?i)\b(?:rundll32|regsvr32|mshta)(?:\.exe)?\b`),
 		pat(RuleBackground, "nohup|setsid", `(?i)\b(?:nohup|setsid)\s+[^\n]{1,200}&`),
+		pat(RuleMiner, "stratum+", `(?i)\bstratum\+(?:tcp|ssl|tls)://`),
+		pat(RuleMiner, "donate-level", `(?i)--donate-level\b`),
 	),
 )
 
@@ -295,7 +298,7 @@ var pyPatterns = pats(
 	pat(RuleDecode, "b64decode|b32decode|b85decode|fromhex|decompress|codecs.decode", `\bb(?:64|32|85)decode\s*\(|\bbytes\.fromhex\s*\(|\b(?:zlib|lzma|bz2)\.decompress\s*\(|\bcodecs\.decode\s*\(`),
 	pat(RuleDrop, "'wb'|\"wb\"|chmod", `\bopen\([^)\n]{1,200},\s*['"]wb\+?['"]|\bos\.chmod\([^)\n]{1,200},\s*0o?7[57]5|\bst\.S_IEXEC\b|stat\.S_IXUSR`),
 	pat(RuleXor, "^", `\^\s*\w+\[\s*\w+\s*%\s*len\(\s*\w+\s*\)\s*\]`),
-	pat(RuleBackground, "start_new_session|detached_process|creationflags", `creationflags\s*=\s*(?:0x0?8000000|0x00000008|134217728)|start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW`),
+	pat(RuleBackground, "start_new_session|detached_process|creationflags|preexec_fn", `creationflags\s*=\s*(?:0x0?8000000|0x00000008|134217728)|start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW|preexec_fn\s*=\s*os\.(?:setsid|setpgrp)\b`),
 	pat(RuleObfuscated, "chr(", `\bchr\(\s*\w+\s*\)\s+for\s+\w+\s+in\s+[\[(]\s*\d{2,3}(?:\s*,\s*\d{2,3}){7,}`),
 	pat(RuleObfuscated, "pyarmor|lambda|__import__", `__pyarmor__|pyarmor_runtime|\bexec\(\(lambda\b|__import__\(\s*['"]\\x[0-9a-f]{2}`),
 )
@@ -708,6 +711,48 @@ func (s *scanner) file(f File) {
 	if off := findEncodedBlob(text); off >= 0 {
 		add(RuleEncoded, off)
 	}
+	if off := findMoneroAddress(text); off >= 0 {
+		add(RuleMiner, off)
+	}
+}
+
+// findMoneroAddress finds a quoted Monero wallet address: 95 base58
+// characters (106 for an integrated address) starting with 4 or 8. Mining
+// malware passes one to the miner it starts. It returns the offset of the
+// address, or -1.
+func findMoneroAddress(b []byte) int {
+	for i := 0; i < len(b); i++ {
+		if b[i] != '"' && b[i] != '\'' && b[i] != '`' {
+			continue
+		}
+		j := i + 1
+		for j < len(b) && isBase58(b[j]) {
+			j++
+		}
+		n := j - i - 1
+		if j < len(b) && b[j] == b[i] && (n == 95 || n == 106) && (b[i+1] == '4' || b[i+1] == '8') &&
+			(b[i+2] >= '0' && b[i+2] <= '9' || b[i+2] == 'A' || b[i+2] == 'B') && mixedBase58(b[i+1:j]) {
+			return i + 1
+		}
+		i = j - 1
+	}
+	return -1
+}
+
+func isBase58(c byte) bool {
+	return isAlnum(c) && c != '0' && c != 'O' && c != 'I' && c != 'l'
+}
+
+// mixedBase58 rejects runs that are not random-looking: an address mixes
+// digits, upper and lower case.
+func mixedBase58(s []byte) bool {
+	var d, u, l bool
+	for _, c := range s {
+		d = d || c >= '0' && c <= '9'
+		u = u || c >= 'A' && c <= 'Z'
+		l = l || c >= 'a' && c <= 'z'
+	}
+	return d && u && l
 }
 
 // findHiddenCode finds code that follows 150+ spaces or tabs on one line,
