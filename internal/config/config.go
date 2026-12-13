@@ -2,8 +2,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
+	"github.com/abdulbaset-ks/depdelta/internal/inspect"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
 )
@@ -79,17 +82,30 @@ func Load(path, name string) (*Config, error) {
 func Parse(name string, data []byte) (*Config, error) {
 	c := &Config{Path: name}
 	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %s", name, strings.TrimPrefix(err.Error(), "yaml: "))
 	}
-	if doc.Kind == 0 || len(doc.Content) == 0 {
-		return c, nil // an empty file
+	// Only the first document is used, so another non-empty one after a
+	// "---" would be silently ignored.
+	for {
+		var extra yaml.Node
+		err := dec.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s", name, strings.TrimPrefix(err.Error(), "yaml: "))
+		}
+		if !emptyDoc(&extra) {
+			return nil, fmt.Errorf("%s:%d: a second YAML document (after \"---\") would be ignored; keep the whole config in one", name, extra.Content[0].Line)
+		}
+	}
+	if emptyDoc(&doc) {
+		return c, nil // an empty file, or only comments
 	}
 	p := parser{name: name}
 	root := doc.Content[0]
-	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
-		return c, nil // only comments
-	}
 	err := p.mapping(root, "the top level", map[string]func(*yaml.Node) error{
 		"fail-on": func(n *yaml.Node) error {
 			s, err := p.str(n, "fail-on")
@@ -147,6 +163,15 @@ func Parse(name string, data []byte) (*Config, error) {
 	return c, nil
 }
 
+// emptyDoc reports whether a YAML document holds nothing.
+func emptyDoc(doc *yaml.Node) bool {
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		return true
+	}
+	root := doc.Content[0]
+	return root.Kind == yaml.ScalarNode && root.Tag == "!!null"
+}
+
 // FailOnValue combines fail-on and fail-on-flags into a --fail-on value.
 func (c *Config) FailOnValue() string {
 	var parts []string
@@ -170,7 +195,7 @@ func (c *Config) ActiveIgnores(now time.Time) ([]analyze.Ignore, []string) {
 	for _, e := range c.Ignore {
 		if !e.Until.IsZero() && today.After(e.Until) {
 			warnings = append(warnings, fmt.Sprintf("%s:%d: ignore entry for %s expired on %s and no longer applies (reason was: %s)",
-				c.Path, e.Line, e.subject(), e.Expires, e.Reason))
+				c.Path, e.Line, inspect.Sanitize(e.subject()), e.Expires, inspect.Sanitize(e.Reason)))
 			continue
 		}
 		active = append(active, e.Ignore)

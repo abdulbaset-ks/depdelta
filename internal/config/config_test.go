@@ -57,7 +57,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseEmpty(t *testing.T) {
-	for _, in := range []string{"", "# nothing yet\n", "---\n"} {
+	for _, in := range []string{"", "# nothing yet\n", "---\n", "fail-on: none\n---\n", "---\n---\n"} {
 		c, err := Parse("c.yml", []byte(in))
 		if err != nil || c.FailOnValue() != "none" || len(c.Ignore) != 0 || !c.Licenses.Empty() {
 			t.Errorf("%q: %+v, %v", in, c, err)
@@ -87,6 +87,9 @@ func TestParseErrors(t *testing.T) {
 		{"fail-on: high\nfail-on: low\n", `c.yml:2: key "fail-on" is repeated`},
 		{"- a\n- b\n", "the top level must be a mapping"},
 		{"fail-on: [\n", "c.yml: line 1:"},
+		{"---\n---\nfail-on: high\n", "c.yml:3: a second YAML document"},
+		{"fail-on: high\n---\nfail-on: none\n", "c.yml:3: a second YAML document"},
+		{"fail-on: high\n---\nfail-on: [\n", "c.yml: line 3:"},
 	}
 	for _, c := range cases {
 		_, err := Parse("c.yml", []byte(c.in))
@@ -125,6 +128,20 @@ func TestActiveIgnores(t *testing.T) {
 				t.Errorf("wrong entry kept: %+v", active[0])
 			}
 		}
+	}
+}
+
+// A reason may hold YAML escapes; the warning goes to a terminal and must not
+// carry control characters.
+func TestExpiredWarningIsSanitized(t *testing.T) {
+	c, err := Parse(".depdelta.yml", []byte("ignore:\n  - id: \"X\\u202e\"\n    reason: \"\\e[2Jgone\\nnext\"\n    expires: 2020-01-01\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, warnings := c.ActiveIgnores(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC))
+	want := ".depdelta.yml:2: ignore entry for X? expired on 2020-01-01 and no longer applies (reason was: ?[2Jgone next)"
+	if len(warnings) != 1 || warnings[0] != want {
+		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
 }
 
