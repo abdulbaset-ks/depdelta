@@ -377,7 +377,8 @@ func build(group []*record, p lockfile.Package) Vuln {
 			for _, rg := range a.Ranges {
 				out := Range{Type: rg.Type}
 				for _, e := range rg.Events {
-					if f := e["fixed"]; f != "" {
+					// GIT ranges fix in a commit, not a version.
+					if f := e["fixed"]; f != "" && rg.Type != "GIT" {
 						fixed[f] = true
 					}
 					for _, kind := range []string{"introduced", "fixed", "last_affected", "limit"} {
