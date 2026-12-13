@@ -2,7 +2,8 @@
 
 depdelta can write its findings as [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html),
 the format GitHub Code Scanning reads. Uploaded results show up in the
-repository's **Security** tab and as annotations on pull requests.
+repository's **Security** tab and in the Code Scanning check on pull
+requests.
 
 ```sh
 # SARIF instead of the normal report
@@ -80,7 +81,11 @@ the upload fails there; the comment fallback and job summary still work.
   for unknown severity it is left out.
 - **Location.** Every result points at the lockfile, at line 1, because
   depdelta does not track where in a lockfile each package is written. The
-  message names the package, its versions and what changed.
+  message names the package, its versions and what changed. GitHub shows
+  an alert inline in a pull request's "Files changed" view only when its
+  line is part of the diff, so most depdelta alerts appear in the Code
+  Scanning check and the Security tab rather than next to the lockfile
+  lines.
 - **Fingerprints.** Each result has a `depdelta/v1` partial fingerprint made
   from the rule, the lockfile path and the package name. It leaves out
   versions and lines, so new pushes to a pull request update the same alerts
@@ -113,5 +118,7 @@ the upload fails there; the comment fallback and job summary still work.
   everything present.
 - Paths in the SARIF file are the lockfile paths depdelta reports. With
   `--base` they are relative to the repository root, as Code Scanning
-  expects. When you compare two files (`depdelta OLD NEW`), run it from the
-  repository root so the new file's path is right.
+  expects. When you compare two files (`depdelta OLD NEW`), the new file's
+  path is written as given: run it from the repository root and give a
+  relative path, since an absolute path does not match a file in the
+  repository.
