@@ -28,6 +28,10 @@ type Package struct {
 	// InstallScript is true when the lockfile records that the package runs
 	// install-time scripts (npm v7+ "hasInstallScript").
 	InstallScript bool
+	// Transitive is true when the lockfile shows that no project depends on
+	// the package directly. False means direct, or that the lockfile does
+	// not say (requirements.txt, Pipfile.lock, poetry.lock, yarn v1).
+	Transitive bool
 }
 
 // Lockfile is a parsed lockfile.
@@ -36,6 +40,8 @@ type Lockfile struct {
 	Format    Format
 	Ecosystem Ecosystem
 	Packages  []Package
+	// Tool is the program that manages the lockfile, for fix commands.
+	Tool Tool
 	// Warnings describe entries that were skipped, such as unpinned requirements.
 	Warnings []string
 }
@@ -138,7 +144,7 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown lockfile type %q", format)
 	}
-	lf := &Lockfile{Path: path, Format: format, Ecosystem: p.ecosystem}
+	lf := &Lockfile{Path: path, Format: format, Ecosystem: p.ecosystem, Tool: toolFor(format, data)}
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return lf, nil
 	}
@@ -161,6 +167,7 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 		k := key{p.Name, p.Version}
 		if i, ok := idx[k]; ok {
 			out[i].InstallScript = out[i].InstallScript || p.InstallScript
+			out[i].Transitive = out[i].Transitive && p.Transitive // one direct copy is enough
 			if out[i].License == "" {
 				out[i].License = p.License
 			}

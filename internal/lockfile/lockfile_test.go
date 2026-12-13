@@ -299,3 +299,69 @@ func TestNormalizePyPI(t *testing.T) {
 		}
 	}
 }
+
+func TestToolAndTransitive(t *testing.T) {
+	jsDirect := []string{"@babel/code-frame@7.22.13", "lodash@4.17.21", "semver@7.5.1"}
+	cases := []struct {
+		file string
+		tool Tool
+		// direct lists the packages not marked transitive.
+		direct     []string
+		transitive int
+	}{
+		{"npm/new/package-lock.json", ToolNpm, []string{"esbuild@0.19.0", "express@4.17.1", "lodash@4.17.21", "string-width@4.2.3"}, 75},
+		{"npm-v1/package-lock.json", ToolNpm, []string{"lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}, 0}, // v1 does not say
+		{"yarn-classic/new/yarn.lock", ToolYarn, jsTree, 0}, // Yarn 1 does not say
+		{"yarn-berry/new/yarn.lock", ToolYarnBerry, jsDirect, 13},
+		{"pnpm-v9/new/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
+		{"pnpm-v6/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
+		{"pnpm-v5/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
+		{"pnpm-v12/pnpm-lock.yaml", ToolPnpm, jsDirect, 30},
+		{"requirements/new/requirements.txt", ToolPip, []string{"django@4.2.17", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 0},
+		{"pipfile/new/Pipfile.lock", ToolPipenv, []string{"jinja2@3.1.4", "pytest@8.3.3", "urllib3@2.2.2"}, 0},
+		{"uv/new/uv.lock", ToolUv, []string{"jinja2@3.1.4", "pyyaml@6.0.1", "requests@2.32.3"}, 7},
+		{"gomod/new/go.mod", ToolGo, []string{"github.com/exact/name@v1.0.1", "github.com/gin-gonic/gin@v1.9.1", "golang.org/x/net@v0.33.0"}, 1},
+		{"cargo/new/Cargo.lock", ToolCargo, []string{"smallvec@1.13.2", "time@0.3.36"}, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			lf := parseFixture(t, c.file)
+			if lf.Tool != c.tool {
+				t.Errorf("tool = %q, want %q", lf.Tool, c.tool)
+			}
+			var direct []string
+			transitive := 0
+			for _, p := range lf.Packages {
+				if p.Transitive {
+					transitive++
+				} else {
+					direct = append(direct, p.Name+"@"+p.Version)
+				}
+			}
+			if !reflect.DeepEqual(direct, c.direct) || transitive != c.transitive {
+				t.Errorf("direct = %v (%d transitive), want %v (%d transitive)", direct, transitive, c.direct, c.transitive)
+			}
+		})
+	}
+}
+
+func TestTransitiveDedupe(t *testing.T) {
+	// The same version installed at the top and nested under another
+	// package is direct: the project depends on it.
+	data := []byte(`{"lockfileVersion":3,"packages":{
+		"":{"dependencies":{"ms":"^2.1.3","send":"^1.0.0"}},
+		"node_modules/ms":{"version":"2.1.3"},
+		"node_modules/send":{"version":"1.0.0"},
+		"node_modules/send/node_modules/ms":{"version":"2.1.3"},
+		"node_modules/send/node_modules/debug":{"version":"4.0.0"}}}`)
+	lf, err := Parse("package-lock.json", FormatNpm, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := find(lf, "ms", "2.1.3"); p == nil || p.Transitive {
+		t.Errorf("ms = %+v, want direct", p)
+	}
+	if p := find(lf, "debug", "4.0.0"); p == nil || !p.Transitive {
+		t.Errorf("debug = %+v, want transitive", p)
+	}
+}

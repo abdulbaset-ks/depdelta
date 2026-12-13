@@ -29,6 +29,12 @@ func sample() Data {
 	vuln := func(id string, sev osv.Severity, summary string, fixed ...string) analyze.Vuln {
 		return analyze.Vuln{Vuln: osv.Vuln{ID: id, Severity: sev, Summary: summary, Fixed: fixed, URL: "https://osv.dev/vulnerability/" + id}, Versions: []string{"x"}}
 	}
+	// withRemedy adds the fix suggestion that analyze computes.
+	withRemedy := func(v analyze.Vuln, r analyze.Remedy) analyze.Vuln {
+		v.Fix = r.Version
+		v.Remedy = &r
+		return v
+	}
 	return Data{
 		Result: &analyze.Result{
 			VulnsChecked:    true,
@@ -41,8 +47,9 @@ func sample() Data {
 					Changes: []analyze.Change{
 						{Name: "esbuild", Kind: diff.Added, To: []string{"0.19.0"}, License: "MIT", Flags: []analyze.Flag{analyze.FlagInstallScript}},
 						{Name: "express", Kind: diff.Added, To: []string{"4.17.1"}, License: "MIT",
-							Introduced: []analyze.Vuln{vuln("GHSA-rv95-896h-c2vc", osv.Moderate, "Express.js Open Redirect in malformed URLs", "4.19.2", "5.0.0-beta.3")},
-							Flags:      []analyze.Flag{analyze.FlagVulnerable}},
+							Introduced: []analyze.Vuln{withRemedy(vuln("GHSA-rv95-896h-c2vc", osv.Moderate, "Express.js Open Redirect in malformed URLs", "4.19.2", "5.0.0-beta.3"),
+								analyze.Remedy{Version: "4.19.2", Command: "npm install express@4.19.2"})},
+							Flags: []analyze.Flag{analyze.FlagVulnerable}},
 						{Name: "left-pad", Kind: diff.Upgraded, From: []string{"1.3.0"}, To: []string{"2.0.0"}, License: "WTFPL", PreviousLicense: "MIT", PublishedAt: &published,
 							Flags: []analyze.Flag{analyze.FlagRecent, analyze.FlagLicenseChanged, analyze.FlagMajor}},
 						{Name: "lodash", Kind: diff.Upgraded, From: []string{"4.17.20"}, To: []string{"4.17.21"}, License: "MIT",
@@ -61,12 +68,14 @@ func sample() Data {
 							Flags: []analyze.Flag{analyze.FlagMalicious, analyze.FlagProvenanceLost, analyze.FlagNewPublisher}},
 						{Name: "minimist", Kind: diff.Removed, From: []string{"1.2.5"}},
 						{Name: "qs", Kind: diff.Downgraded, From: []string{"6.11.0"}, To: []string{"6.10.0"}, License: "BSD-3-Clause",
-							Remaining: []analyze.Vuln{vuln("GHSA-hrpp-h998-j3pp", osv.High, "qs vulnerable to Prototype Pollution", "6.10.3")}},
+							Remaining: []analyze.Vuln{withRemedy(vuln("GHSA-hrpp-h998-j3pp", osv.High, "qs vulnerable to Prototype Pollution", "6.10.3"),
+								analyze.Remedy{Version: "6.10.3", Command: "npm update qs", Transitive: true,
+									Hint: `if the packages that depend on it do not allow 6.10.3 yet, add an "overrides" entry for qs to package.json`})}},
 					},
 				},
 				{Path: "go.mod", Format: lockfile.FormatGoMod, Ecosystem: lockfile.Go, Changes: []analyze.Change{
 					{Name: "golang.org/x/net", Kind: diff.Upgraded, From: []string{"v0.17.0"}, To: []string{"v0.33.0"}, License: "BSD-3-Clause",
-						Introduced: []analyze.Vuln{vuln("GO-2025-0001", osv.Unknown, "")}, Flags: []analyze.Flag{analyze.FlagVulnerable}},
+						Introduced: []analyze.Vuln{withRemedy(vuln("GO-2025-0001", osv.Unknown, ""), analyze.Remedy{Hint: "no fixed version yet"})}, Flags: []analyze.Flag{analyze.FlagVulnerable}},
 				}},
 			},
 		},
@@ -113,7 +122,8 @@ func TestText(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "still affected: GHSA-hrpp-h998-j3pp high") {
+	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "still affected: GHSA-hrpp-h998-j3pp high") ||
+		!strings.Contains(out, "fix: upgrade to 6.10.3 (transitive dependency): npm update qs") {
 		t.Errorf("verbose colored output missing parts:\n%s", out)
 	}
 }
@@ -210,5 +220,34 @@ func TestPlural(t *testing.T) {
 		if got := plural(c.n, c.word); got != c.want {
 			t.Errorf("plural(%d, %q) = %q, want %q", c.n, c.word, got, c.want)
 		}
+	}
+}
+
+func TestFixNotes(t *testing.T) {
+	cases := []struct {
+		name          string
+		v             analyze.Vuln
+		fixed, remedy string
+	}{
+		{"direct", analyze.Vuln{Fix: "1.2.3", Remedy: &analyze.Remedy{Version: "1.2.3", Command: "npm install a@1.2.3"}, Vuln: osv.Vuln{Fixed: []string{"1.2.3"}}},
+			"fixed in 1.2.3", "fix: upgrade to 1.2.3: npm install a@1.2.3"},
+		{"transitive without a command", analyze.Vuln{Fix: "1.2.3", Remedy: &analyze.Remedy{Version: "1.2.3", Transitive: true, Hint: "add a resolution"}, Vuln: osv.Vuln{Fixed: []string{"1.2.3"}}},
+			"fixed in 1.2.3", "fix: upgrade to 1.2.3 (transitive dependency)"},
+		{"no fix at all", analyze.Vuln{Remedy: &analyze.Remedy{Hint: "no fixed version yet"}},
+			"no fixed version yet", ""},
+		{"only older versions fixed", analyze.Vuln{Remedy: &analyze.Remedy{Hint: "no fixed version yet"}, Vuln: osv.Vuln{Fixed: []string{"1.0.5"}}},
+			"no newer fixed version yet (fixed only in 1.0.5)", ""},
+		{"resolved, no remedy", analyze.Vuln{Vuln: osv.Vuln{Fixed: []string{"1.0.5", "2.0.1"}}},
+			"fixed in 1.0.5, 2.0.1", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := fixedNote(c.v); got != c.fixed {
+				t.Errorf("fixedNote = %q, want %q", got, c.fixed)
+			}
+			if got := remedyNote(c.v); got != c.remedy {
+				t.Errorf("remedyNote = %q, want %q", got, c.remedy)
+			}
+		})
 	}
 }

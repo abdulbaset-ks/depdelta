@@ -209,6 +209,9 @@ func TestFilePairWithAPIs(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "HIGH GHSA-test test flaw (fixed in 4.17.22)") {
 		t.Fatalf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
+	if !strings.Contains(r.stdout, "fix: upgrade to 4.17.22: pnpm update lodash@4.17.22") {
+		t.Errorf("missing the fix command:\n%s", r.stdout)
+	}
 
 	// Flags after positional arguments, failing policy, report to a file.
 	args := append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--fail-on", "high", "-f", "markdown", "-o", "report.md"}, api...)
