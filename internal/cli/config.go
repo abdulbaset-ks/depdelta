@@ -32,7 +32,7 @@ func loadConfig(ctx context.Context, o options, env Env) (*config.Config, error)
 		return nil, err
 	}
 	name := path
-	if rel, err := filepath.Rel(env.Dir, path); err == nil {
+	if rel, err := filepath.Rel(realPath(env.Dir), realPath(path)); err == nil {
 		name = filepath.ToSlash(rel)
 	}
 	return config.Load(path, name)
@@ -79,4 +79,14 @@ func configChanges(ctx context.Context, o options, env Env, base string) []strin
 		}
 	}
 	return notes
+}
+
+// realPath resolves symbolic links and, on Windows, short 8.3 names, so two
+// spellings of one directory compare equal. It returns path unchanged when
+// that fails.
+func realPath(path string) string {
+	if r, err := filepath.EvalSymlinks(path); err == nil {
+		return r
+	}
+	return path
 }
