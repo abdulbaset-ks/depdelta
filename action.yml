@@ -31,7 +31,7 @@ inputs:
     required: false
     default: "true"
   args:
-    description: Extra command line arguments for depdelta, such as --no-metadata.
+    description: Extra command line arguments for depdelta, such as --no-metadata or --no-inspect.
     required: false
     default: ""
   github-token:

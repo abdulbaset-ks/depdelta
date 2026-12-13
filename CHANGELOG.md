@@ -3,6 +3,21 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Code inspection: new npm, PyPI and crates.io versions are downloaded,
+  verified against the registry digest and scanned in memory for malware
+  behavior. Only behavior the previous version did not have is reported.
+  New flags `malicious-code` and `suspicious-code`, with file and line evidence.
+- `typosquat` flag for new packages whose names imitate popular packages
+  (embedded lists of the top npm, PyPI and crates.io packages).
+- `provenance-lost` and `new-publisher` flags from npm publishing metadata.
+- `--no-inspect`, and `--npm-registry`, `--pypi-registry`, `--crates-registry`
+  for mirrors.
+- Lockfiles found automatically that fail to parse (for example broken test
+  fixtures) are skipped with a note instead of stopping the run.
+- Text from packages is cleaned of control characters before display.
+
 ## 0.1.0 - 2026-12-13
 
 First version.

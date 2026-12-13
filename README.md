@@ -11,6 +11,14 @@ A one-line version bump in `package.json` can rewrite hundreds of lines of
 answers the questions a reviewer should ask:
 
 - **Does this add a known vulnerability?** And does it fix any?
+- **Does the new code act like malware?** depdelta downloads each new version
+  and inspects its code: install scripts that send out secrets, hidden or
+  encoded payloads, background processes. On real malware it flags about 8 in
+  10 samples, while flagging under 1 in 100 popular npm packages
+  ([how this was measured](docs/detection.md)).
+- **Is the name a lookalike** of a popular package (`yarsg` for `yargs`)?
+- **Was it published differently?** For example without the build provenance
+  the previous version had, a common sign of a stolen publishing token.
 - **Does a new package run code at install time?**
 - **Was this version published a few hours ago?** Most malicious releases are caught within days.
 - **Did the license change?** Is the version deprecated? Is it a major bump?
@@ -73,7 +81,7 @@ depdelta old/package-lock.json package-lock.json
 depdelta HEAD~3:Cargo.lock Cargo.lock
 
 # Fail CI on high or critical vulnerabilities, or new install scripts
-depdelta --base origin/main --fail-on high,install-script
+depdelta --base origin/main --fail-on high,malicious-code
 
 # Markdown for a pull request, JSON for scripts
 depdelta --base main --format markdown --output report.md
@@ -101,6 +109,7 @@ re-added.
 | `--min-age AGE` | `7d` | Flag versions published more recently than this (`72h`, `14d`; `0` disables). |
 | `--offline` | | No network: list changes only. |
 | `--no-metadata` | | Skip license, age and deprecation checks (deps.dev). |
+| `--no-inspect` | | Skip downloading and inspecting the code of new versions. |
 | `--verbose` | | Also list vulnerabilities that were already present. |
 | `--type NAME` | | Lockfile type when the file name does not say (e.g. `--type requirements.txt`). |
 | `--color` | `auto` | `auto`, `always` or `never`. `NO_COLOR` is respected. |
@@ -113,6 +122,14 @@ number of **flags**:
 - `any`, `low`, `moderate`, `high`, `critical`: fail on a vulnerability this
   change *introduces* at or above that severity. Vulnerabilities whose severity
   is unknown also fail, because unknown is not the same as harmless.
+- `malicious-code`: the new code combines behaviors seen in malware and
+  rarely in real packages. Recommended in CI.
+- `suspicious-code`: the new code does something risky worth a human look
+  (about 3% of legitimate new packages, more for PyPI).
+- `typosquat`: a new package's name imitates a popular package.
+- `provenance-lost`: the previous version had npm provenance or trusted
+  publishing and the new one does not.
+- `new-publisher`: a different npm account published the new version.
 - `install-script`: a new or updated npm package runs a script at install time.
 - `recent`: a new version was published within `--min-age`.
 - `license-changed`, `deprecated`, `major`: as named.
@@ -141,7 +158,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: abdulbaset-ks/depdelta@v0.1.0
         with:
-          fail-on: high,install-script
+          fail-on: high,malicious-code
 ```
 
 <img src="docs/pr-comment.png" alt="A depdelta pull request comment listing a new high-severity vulnerability in semver 7.5.1 and a moderate one in time 0.3.36, followed by tables of every dependency change per lockfile" width="720">
@@ -187,12 +204,24 @@ Notes:
 3. License, publish date and deprecation come from
    [deps.dev](https://deps.dev). Install scripts come from the npm lockfile
    itself.
+4. For npm, PyPI and crates.io, each new version and the version it replaces
+   are downloaded from the registry, checked against the registry's digest and
+   read in memory; nothing is installed or run. Rules look for behaviors and,
+   more importantly, combinations of them in one place (reading environment
+   variables *and* sending data out from an install script). Behavior the
+   previous version already had is not reported. Names of new packages are
+   compared with the most popular packages of their ecosystem. Details and
+   measured accuracy: [docs/detection.md](docs/detection.md).
 
 Only package names and versions are sent to these services, never your code.
 `--offline` sends nothing.
 
 ## Limits
 
+- Code inspection is pattern based. It catches common malware, not a careful
+  targeted attack; a clean result is not a guarantee. Go modules are not
+  inspected (Go runs no code at install time).
+- Inspection covers up to 200 changed packages per run, and archives up to 64 MB.
 - `requirements.txt` lines without an exact `==` pin cannot be checked and are
   reported as skipped. Pin your dependencies, for example with `pip-compile`
   or `uv pip compile`.
