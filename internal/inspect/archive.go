@@ -57,7 +57,7 @@ func ReadTarGz(data []byte, lim Limits) ([]File, error) {
 		if err != nil {
 			return files, fmt.Errorf("reading tar: %w", err)
 		}
-		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeRegA {
+		if h.Typeflag != tar.TypeReg {
 			continue
 		}
 		if len(files) >= lim.MaxFiles {
