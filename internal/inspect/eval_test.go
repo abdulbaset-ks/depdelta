@@ -11,7 +11,9 @@ import (
 	"hash/fnv"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -114,6 +116,25 @@ func loadArchive(t *testing.T, p string) []File {
 	return files
 }
 
+// hasCode reports whether a sample ships any non-empty source or script
+// file, so that empty placeholder packages can be counted apart.
+var installScript = regexp.MustCompile(`"(?:pre|post)?install"\s*:\s*"[^"]`)
+
+func hasCode(fs []File) bool {
+	for _, f := range fs {
+		if path.Base(f.Path) == "package.json" && installScript.Match(f.Data) {
+			return true
+		}
+		switch strings.ToLower(path.Ext(f.Path)) {
+		case ".js", ".cjs", ".mjs", ".ts", ".py", ".pyw", ".pth", ".sh", ".bat", ".cmd", ".ps1", ".rs", ".node", ".exe", ".dll", ".so":
+			if len(strings.TrimSpace(string(f.Data))) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type tally struct {
 	name             string
 	total, susp, mal int
@@ -153,7 +174,13 @@ func TestEvaluate(t *testing.T) {
 	in := func(key string) bool { return want == "all" || split(key) == want }
 	var tallies []*tally
 
-	// Malware judged as a newly added package.
+	// Malware judged as a newly added package. Samples that ship no code at
+	// all (empty placeholders, often name squats waiting for a later release)
+	// are counted in their own row: there is nothing in them to detect.
+	noCode := map[string]*tally{}
+	for _, eco := range []string{"npm", "pypi"} {
+		noCode[eco] = &tally{name: "malware samples with no code at all: " + eco}
+	}
 	for _, grp := range []string{"npm/malicious_intent", "npm/compromised_lib", "pypi/malicious_intent", "pypi/compromised_lib"} {
 		c := &tally{name: "malware, new package: " + grp}
 		dirs, _ := filepath.Glob(filepath.Join(base, "mal", grp, "*"))
@@ -163,11 +190,17 @@ func TestEvaluate(t *testing.T) {
 			if !in(string(src)) {
 				continue
 			}
-			v := Assess(Scan(loadDir(t, d)))
-			c.add(v.Level, strings.TrimSpace(string(src)), v, show, false)
+			fs := loadDir(t, d)
+			v := Assess(Scan(fs))
+			target := c
+			if !hasCode(fs) {
+				target = noCode[strings.Split(grp, "/")[0]]
+			}
+			target.add(v.Level, strings.TrimSpace(string(src)), v, show, false)
 		}
 		tallies = append(tallies, c)
 	}
+	tallies = append(tallies, noCode["npm"], noCode["pypi"])
 	// Hijacked versions judged against the last good version.
 	for _, eco := range []string{"npm", "pypi"} {
 		c := &tally{name: "malware, upgrade from good version: " + eco}

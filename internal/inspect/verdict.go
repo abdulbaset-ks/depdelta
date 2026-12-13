@@ -165,6 +165,12 @@ var verdictRules = []rule{
 		return f.same(rs(RuleNetwork, RuleIPURL), rs(RuleExec, RuleDynamicCode), rs(RuleDrop, RuleTempExec),
 			rs(RuleTempExec, RuleBackground, RuleIPURL, RuleXor, RuleDecode, RuleHidden))
 	}},
+	{Malicious, "opens a remote shell for an attacker (reverse shell)", func(f facts) bool {
+		return f.same(rs(RuleShell), rs(RuleSocket))
+	}},
+	{Malicious, "downloads code and runs it", func(f facts) bool {
+		return f.same(rs(RuleRemoteEval), rs(RuleNetwork, RuleIPURL, RuleSocket))
+	}},
 	{Malicious, "decrypts a hidden payload and runs it", func(f facts) bool {
 		return f.same(rs(RuleXor), rs(RuleExec, RuleDynamicCode, RuleDrop), rs(RuleDecode, RuleNetwork, RuleIPURL, RuleEncoded))
 	}},
@@ -191,7 +197,7 @@ var verdictRules = []rule{
 		return f.same(rs(RuleEnvHarvest), rs(RuleNetwork, RuleIPURL))
 	}},
 	{Suspicious, "talks to a raw IP address", func(f facts) bool { return f.same(rs(RuleIPURL), rs(RuleNetwork, RuleExec)) }},
-	{Suspicious, "runs downloaded programs", func(f facts) bool { return f.has(RuleDownloadExec) }},
+	{Suspicious, "runs downloaded programs", func(f facts) bool { return f.has(RuleDownloadExec, RuleRemoteEval) }},
 	{Suspicious, "runs a program from a temporary folder", func(f facts) bool {
 		return f.same(rs(RuleTempExec), rs(RuleExec, RuleBackground))
 	}},

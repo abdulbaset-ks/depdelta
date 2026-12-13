@@ -41,6 +41,9 @@ const (
 	RuleXor          Rule = "xor-decrypt"    // decrypts bytes with a repeating XOR key
 	RuleDependency   Rule = "dependency"     // a declared runtime dependency (Snippet is its name)
 	RuleVersion      Rule = "version"        // the declared version (Snippet), for comparing releases
+	RuleRemoteEval   Rule = "remote-eval"    // runs code it just fetched from the network
+	RuleShell        Rule = "shell"          // starts an interactive shell or wires one to a socket
+	RuleSocket       Rule = "raw-socket"     // opens a raw TCP connection
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
 )
 
@@ -252,6 +255,10 @@ var jsPatterns = pats(
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `\bos\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `require\(\s*['"](?:node:)?os['"]\s*\)\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleDecodeExec, "atob(|unescape(|decodeuricomponent(|buffer.from(|fromcharcode(", `\b(?:eval|Function)\s*\(\s*(?:atob|unescape|decodeURIComponent|Buffer\.from|String\.fromCharCode)\s*\(`),
+	pat(RuleRemoteEval, "'end'|\"end\"", `\.on\(\s*['"]end['"]\s*,[^;]{0,40}?(?:=>|function\s*\(\s*\))[\s\S]{0,160}?(?:\beval|\bnew\s+Function|\bvm\.runIn\w*Context)\s*\(\s*\w+\s*[,)]`),
+	pat(RuleRemoteEval, "then(eval)|then(function)|.data)|.text())", `\.then\(\s*(?:eval|Function|new\s+Function)\s*\)|\b(?:eval|new\s+Function)\s*\(\s*(?:\(\s*await\s+[\s\S]{0,200}?\)|\w*(?:res|response|resp)\w*)\.(?:data|body|text\(\))\s*\)`),
+	pat(RuleShell, "spawn", `\bspawn\s*\(\s*['"](?:/usr)?(?:/bin/)?(?:ba|z|da)?sh['"]\s*(?:,\s*\[\s*(?:['"]-i['"]\s*)?\])?\s*[,)]|\bspawn\s*\(\s*['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?)['"]\s*(?:,\s*\[\s*\])?\s*[,)]`),
+	pat(RuleSocket, "net.socket|net.connect|createconnection", `\bnew\s+net\.Socket\s*\(|\bnet\.(?:connect|createConnection)\s*\(`),
 	pat(RuleDynamicCode, "eval(|eval (", `\beval\s*\(`),
 	pat(RuleDynamicCode, "new function", `\bnew\s+Function\s*\(`),
 	pat(RuleDynamicCode, "vm.runin", `\bvm\.runIn(?:New|This)?Context\s*\(`),
@@ -272,7 +279,9 @@ var pyPatterns = pats(
 	pat(RuleDecodeExec, "marshal.loads", `\bmarshal\.loads\s*\(\s*(?:base64\.|zlib\.|codecs\.|bytes\.fromhex|binascii\.|lzma\.|b['"]\\x)`),
 	pat(RuleDecodeExec, ".decode(", `\bexec\s*\(\s*\w+\.decode\(`),
 	pat(RuleDynamicCode, "exec(|eval(|exec (|eval (", `(?m)(?:^|[^.\w])(?:exec|eval)\s*\(`),
-	pat(RuleDownloadExec, "urlopen|requests.get|httpx.get", `\bexec\s*\(\s*[\w.]*(?:urlopen|requests\.get|httpx\.get)\s*\(`),
+	pat(RuleRemoteEval, "urlopen|requests.get|httpx.get", `\b(?:exec|eval)\s*\(\s*[\w.]*(?:urlopen|requests\.get|httpx\.get)\s*\(`),
+	pat(RuleShell, "pty.spawn|dup2|sh'|sh\"", `\bpty\.spawn\s*\(\s*['"](?:/bin/)?(?:ba|z|da)?sh['"]|\bos\.dup2\s*\(\s*\w+\.fileno\(\)\s*,\s*[012]\s*\)|\bsubprocess\.(?:call|Popen|run)\s*\(\s*\[\s*['"](?:/bin/)?(?:ba|z|da)?sh['"]\s*(?:,\s*['"]-i['"]\s*)?\]`),
+	pat(RuleSocket, "socket(", `\bsocket\.socket\s*\(|\bsocket\.create_connection\s*\(`),
 	pat(RuleDecode, "b64decode|b32decode|b85decode|fromhex|decompress|codecs.decode", `\bb(?:64|32|85)decode\s*\(|\bbytes\.fromhex\s*\(|\b(?:zlib|lzma|bz2)\.decompress\s*\(|\bcodecs\.decode\s*\(`),
 	pat(RuleDrop, "'wb'|\"wb\"|chmod", `\bopen\([^)\n]{1,200},\s*['"]wb\+?['"]|\bos\.chmod\([^)\n]{1,200},\s*0o?7[57]5|\bst\.S_IEXEC\b|stat\.S_IXUSR`),
 	pat(RuleXor, "^", `\^\s*\w+\[\s*\w+\s*%\s*len\(\s*\w+\s*\)\s*\]`),
