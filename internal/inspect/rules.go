@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Rule names a behavior found in a package.
@@ -32,6 +33,7 @@ const (
 	RuleBackground   Rule = "background"     // starts a detached background process
 	RuleOddVersion   Rule = "odd-version"    // a placeholder version like 99.9.9, typical of dependency confusion
 	RuleHidden       Rule = "hidden-code"    // code pushed off-screen after a long run of spaces
+	RuleSelfPublish  Rule = "self-publish"   // publishes packages itself (worms and spam)
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
 )
 
@@ -203,6 +205,7 @@ var generic = join(
 		pat(RuleDownloadExec, "certutil|bitsadmin", `(?i)certutil(?:\.exe)?\s+-urlcache|bitsadmin(?:\.exe)?\s+/transfer`),
 		pat(RulePersistence, "crontab|/etc/cron.|currentversion|schtasks|launchagents|startup|authorized_keys|createshortcut", `(?i)\bcrontab\s+-|/etc/cron\.|\\+CurrentVersion\\+Run\b|schtasks(?:\.exe)?\s+/create|Library/LaunchAgents|Start Menu[\\/]+Programs[\\/]+Startup|\.ssh/authorized_keys|\.CreateShortcut\(`),
 		pat(RuleDecodeExec, "base64", `(?i)\bbase64\s+(?:-d|--decode|-D)\b[^\n]{0,60}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`),
+		pat(RuleSelfPublish, "npm publish", `(?:exec(?:Sync)?|spawn(?:Sync)?|system|run|call|check_output|Popen)\s*\(\s*[\[(]?\s*['"\x60]npm\s+publish\b`),
 		pat(RuleLOLBin, "rundll32|regsvr32|mshta", `(?i)\b(?:rundll32|regsvr32|mshta)(?:\.exe)?\b`),
 		pat(RuleBackground, "nohup|setsid", `(?i)\b(?:nohup|setsid)\s+[^\n]{1,200}&`),
 	),
@@ -222,7 +225,7 @@ var jsPatterns = pats(
 	pat(RuleExec, "spawn_sync", `process\.binding\(\s*['"]spawn_sync['"]`),
 	pat(RuleEnvHarvest, "process.env)|process.env,|process.env ", `JSON\.stringify\(\s*process\.env\s*[,)]`),
 	pat(RuleEnvHarvest, "process.env)|process.env ", `Object\.(?:keys|entries|values|assign)\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)(?:[^.]|$|\.(?:map|forEach|reduce|join))`),
-	pat(RuleEnvHarvest, "process.env)|process.env ", `\bin\s+process\.env\s*\)`),
+	pat(RuleEnvHarvest, "process.env)|process.env ", `\bfor\s*\(\s*(?:const|let|var)?\s*\w+\s+in\s+process\.env\s*\)`),
 	pat(RuleEnvHarvest, "process[", `(?:JSON\.stringify|Object\.(?:keys|entries|values))\(\s*process\[\s*['"]env['"]\s*\]`),
 	pat(RuleObfuscated, "require(", `require\(\s*(?:Buffer\.from|atob|String\.fromCharCode|Buffer\[|\[)\s*\(?|require\(\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"]`),
 	pat(RuleDecode, "atob(|base64'|base64\"|hex'|hex\"", `\batob\s*\(|Buffer\.from\([^)]{1,400}?,\s*['"](?:base64|hex)['"]\s*\)`),
@@ -264,7 +267,7 @@ var rustPatterns = pats(
 var shellPatterns = pats(
 	pat(RuleNetwork, "curl|wget|nc|invoke-webrequest|iwr|webclient", `(?i)\b(?:curl|wget|nc|ncat|Invoke-WebRequest|iwr|Net\.WebClient)\b`),
 	pat(RuleSystemInfo, "whoami|hostname|uname|ifconfig|ipconfig", `(?i)\b(?:whoami|hostname|uname\s+-a|ifconfig|ipconfig)\b`),
-	pat(RuleEnvHarvest, "env|set", `(?m)^\s*(?:env|printenv|set)\s*(?:$|[|>])`),
+	pat(RuleEnvHarvest, "env", `(?m)^[ \t]*(?:env|printenv)[ \t]*(?:$|[|>])`),
 )
 
 var (
@@ -491,8 +494,10 @@ func (s *scanner) file(f File) {
 			s.add(Finding{Rule: RuleInstallHook, File: f.Path, Snippet: "setup.py overrides install commands (cmdclass)", InstallTime: true})
 		}
 	}
-	if !install && isAuxiliary(f.Path) {
-		return // tests, docs and examples do not run when the package is used
+	if !install && (isAuxiliary(f.Path) || l == langShell) {
+		// Tests, docs and examples do not run when the package is used, and
+		// shell scripts only matter when an install hook starts them.
+		return
 	}
 	text := f.Data
 	lower := bytes.ToLower(text)
@@ -635,7 +640,7 @@ func isAuxiliary(p string) bool {
 	parts := strings.Split(strings.ToLower(p), "/")
 	for _, d := range parts[:len(parts)-1] {
 		switch d {
-		case "ci", ".github", ".devcontainer", ".circleci", "test cases",
+		case "scripts", "deploy", "docker", "ci", ".github", ".devcontainer", ".circleci", "test cases",
 			"test", "tests", "__tests__", "testing", "spec", "specs", "docs", "doc", "example", "examples",
 			"benchmark", "benchmarks", "bench", "fixtures", "__fixtures__", "__mocks__", "samples", "demo", "demos":
 			return true
@@ -670,11 +675,30 @@ func lineAt(text []byte, off int) (int, string) {
 }
 
 func shorten(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(Sanitize(s)), " ")
 	if r := []rune(s); len(r) > 140 {
 		s = string(r[:137]) + "..."
 	}
 	return s
+}
+
+// Sanitize replaces control characters, invalid UTF-8 and bidirectional
+// text overrides, so text taken from a package cannot rewrite a terminal
+// or disguise itself when shown.
+func Sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == utf8.RuneError:
+			return '?'
+		case r == '\t' || r == '\n':
+			return ' '
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			return '?'
+		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069, r == 0x200e, r == 0x200f, r == 0x061c:
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func isBinary(b []byte) bool {

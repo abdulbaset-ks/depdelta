@@ -97,10 +97,22 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 	}
 	for _, f := range otherFlags(c) {
 		color := p.yellow
-		if f == analyze.FlagMajor {
+		switch f {
+		case analyze.FlagMajor:
 			color = p.cyan
+		case analyze.FlagMalicious, analyze.FlagTyposquat:
+			color = p.red + p.bold
 		}
 		fmt.Fprintf(b, "%s%s! %s%s\n", indent, color, flagNote(c, f, d.Now), p.reset)
+		if f == analyze.FlagMalicious || f == analyze.FlagSuspicious {
+			n := 2
+			if o.Verbose {
+				n = 5
+			}
+			for _, e := range evidenceLines(c, n) {
+				fmt.Fprintf(b, "%s  %s%s%s\n", indent, p.dim, e, p.reset)
+			}
+		}
 	}
 	if len(c.Remaining) > 0 {
 		if o.Verbose {
@@ -141,8 +153,14 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 	default:
 		fmt.Fprintf(b, "  %svulnerabilities: none introduced%s\n", p.green, p.reset)
 	}
+	if n := s.ByFlag[string(analyze.FlagMalicious)]; n > 0 {
+		fmt.Fprintf(b, "  %s%s with code that looks malicious: do not install before reviewing%s\n", p.red+p.bold, plural(n, "package"), p.reset)
+	}
 	if flags := sortedFlagCounts(s.ByFlag); len(flags) > 0 {
 		fmt.Fprintf(b, "  flags: %s\n", strings.Join(flags, ", "))
+	}
+	if !r.CodeInspected && r.VulnsChecked {
+		fmt.Fprintf(b, "  %scode inspection: skipped%s\n", p.dim, p.reset)
 	}
 	if !r.MetadataChecked && r.VulnsChecked {
 		fmt.Fprintf(b, "  %slicense, age and deprecation checks: skipped%s\n", p.dim, p.reset)

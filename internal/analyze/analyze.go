@@ -11,8 +11,11 @@ import (
 
 	"github.com/abdulbaset-ks/depdelta/internal/depsdev"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/inspect"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
+	"github.com/abdulbaset-ks/depdelta/internal/registry"
+	"github.com/abdulbaset-ks/depdelta/internal/typo"
 )
 
 // Flag is a risk signal on a change.
@@ -33,10 +36,26 @@ const (
 	FlagDeprecated Flag = "deprecated"
 	// FlagMajor: a major version bump, which may contain breaking changes.
 	FlagMajor Flag = "major"
+	// FlagMalicious: the new version's code does what malware does, in a
+	// combination legitimate packages rarely show.
+	FlagMalicious Flag = "malicious-code"
+	// FlagSuspicious: the new version's code does something risky that
+	// deserves a human look.
+	FlagSuspicious Flag = "suspicious-code"
+	// FlagTyposquat: a new package whose name imitates a popular package.
+	FlagTyposquat Flag = "typosquat"
+	// FlagProvenanceLost: the previous version was published from CI with
+	// provenance or trusted publishing, and the new one was not: a common
+	// sign of a stolen publishing token.
+	FlagProvenanceLost Flag = "provenance-lost"
+	// FlagNewPublisher: the new version was published by a different
+	// account than the previous one.
+	FlagNewPublisher Flag = "new-publisher"
 )
 
 // AllFlags lists every flag, in display order.
-var AllFlags = []Flag{FlagVulnerable, FlagInstallScript, FlagRecent, FlagLicenseChanged, FlagDeprecated, FlagMajor}
+var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagInstallScript,
+	FlagRecent, FlagNewPublisher, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
 type Vuln struct {
@@ -81,7 +100,24 @@ type Change struct {
 	License         string     `json:"license,omitempty"`
 	PreviousLicense string     `json:"previous_license,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
-	Flags           []Flag     `json:"flags,omitempty"`
+	// Inspection is the code inspection verdict of the new version, set
+	// when it is not clean.
+	Inspection *Inspection `json:"inspection,omitempty"`
+	// Typosquat names the popular package a new package's name imitates.
+	Typosquat *typo.Match `json:"typosquat,omitempty"`
+	// Publisher and PreviousPublisher are the accounts that published the
+	// new and previous versions, when the registry says (npm).
+	Publisher         string `json:"publisher,omitempty"`
+	PreviousPublisher string `json:"previous_publisher,omitempty"`
+	Flags             []Flag `json:"flags,omitempty"`
+}
+
+// Inspection summarizes what code inspection found in a new version.
+type Inspection struct {
+	Level   inspect.Level `json:"level"`
+	Reasons []string      `json:"reasons"`
+	// Findings are evidence, at most a few per change.
+	Findings []inspect.Finding `json:"findings,omitempty"`
 }
 
 // HasFlag reports whether the change carries f.
@@ -109,6 +145,7 @@ type Result struct {
 	// VulnsChecked and MetadataChecked say which network checks ran.
 	VulnsChecked    bool `json:"vulns_checked"`
 	MetadataChecked bool `json:"metadata_checked"`
+	CodeInspected   bool `json:"code_inspected"`
 	// Notes are problems that limited the analysis.
 	Notes []string `json:"notes,omitempty"`
 }
@@ -126,6 +163,10 @@ type Options struct {
 	DepsDev *depsdev.Client
 	// MinAge flags new versions published less than this long ago. Zero disables.
 	MinAge time.Duration
+	// Registry, when set, enables code inspection of new versions.
+	Registry *registry.Client
+	// MaxInspect caps how many changes are inspected (0 means 200).
+	MaxInspect int
 	// Now is the current time; tests override it.
 	Now func() time.Time
 }
@@ -143,7 +184,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 	if opts.Now != nil {
 		now = opts.Now
 	}
-	res := &Result{VulnsChecked: opts.OSV != nil, MetadataChecked: opts.DepsDev != nil}
+	res := &Result{VulnsChecked: opts.OSV != nil, MetadataChecked: opts.DepsDev != nil, CodeInspected: opts.Registry != nil}
 	var all []work
 	for i, in := range inputs {
 		after := in.After
@@ -202,11 +243,26 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		}
 	}
 
+	var inspected map[string]*scanned
+	if opts.Registry != nil {
+		var notes []string
+		inspected, notes = inspectAll(ctx, opts.Registry, all, opts.MaxInspect)
+		res.Notes = append(res.Notes, notes...)
+	}
+
 	for _, w := range all {
 		c := w.change
 		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To}
 		if vulns != nil {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
+		}
+		if c.Kind == diff.Added {
+			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
+				out.Typosquat = &m
+			}
+		}
+		if inspected != nil {
+			applyInspection(&out, w, inspected)
 		}
 		enrich(&out, w, meta, opts.MinAge, now())
 		res.Files[w.file].Changes = append(res.Files[w.file].Changes, out)
@@ -247,8 +303,18 @@ func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, 
 
 func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Duration, now time.Time) {
 	c := w.change
+	if out.Inspection != nil {
+		if out.Inspection.Level == inspect.Malicious {
+			out.Flags = append(out.Flags, FlagMalicious)
+		} else {
+			out.Flags = append(out.Flags, FlagSuspicious)
+		}
+	}
 	if len(out.Introduced) > 0 {
 		out.Flags = append(out.Flags, FlagVulnerable)
+	}
+	if out.Typosquat != nil {
+		out.Flags = append(out.Flags, FlagTyposquat)
 	}
 	// Install scripts: known from npm lockfiles.
 	hadScript := false
@@ -286,6 +352,19 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 	if c.Kind == diff.Upgraded && majorBump(c) {
 		out.Flags = append(out.Flags, FlagMajor)
 	}
+	sortFlags(out.Flags)
+}
+
+func sortFlags(flags []Flag) {
+	rank := func(f Flag) int {
+		for i, x := range AllFlags {
+			if x == f {
+				return i
+			}
+		}
+		return len(AllFlags)
+	}
+	sort.SliceStable(flags, func(i, j int) bool { return rank(flags[i]) < rank(flags[j]) })
 }
 
 // majorBump applies semver: the first non-zero component grew. Go modules

@@ -111,7 +111,8 @@ type rule struct {
 
 var verdictRules = []rule{
 	{Malicious, "sends data to a service commonly used to receive stolen data", func(f facts) bool {
-		return f.same(rs(RuleExfil), rs(RuleEnvHarvest, RuleSystemInfo, RuleSecretFiles, RuleNetwork, RuleExec))
+		return f.same(rs(RuleExfil), rs(RuleEnvHarvest, RuleSystemInfo, RuleSecretFiles, RuleDecode, RuleObfuscated, RuleEncoded)) ||
+			f.hookDoes(RuleExfil)
 	}},
 	{Malicious, "downloads and runs a program during installation", func(f facts) bool {
 		return f.hookDoes(RuleDownloadExec)
@@ -157,6 +158,8 @@ var verdictRules = []rule{
 	{Suspicious, "runs code at install time that uses the network or other programs", func(f facts) bool {
 		return f.hook() && f.hookDoes(RuleNetwork, RuleIPURL, RuleDynamicCode, RuleObfuscated, RuleEncoded, RuleSystemInfo, RuleEnvHarvest, RuleSecretFiles)
 	}},
+	{Malicious, "publishes packages during installation, like a worm", func(f facts) bool { return f.hookDoes(RuleSelfPublish) }},
+	{Suspicious, "publishes npm packages by itself", func(f facts) bool { return f.has(RuleSelfPublish) }},
 	{Suspicious, "contains machine-obfuscated code", func(f facts) bool { return f.has(RuleObfuscated) }},
 	{Suspicious, "hides code off-screen after a long run of spaces", func(f facts) bool { return f.has(RuleHidden) }},
 	{Suspicious, "starts a Windows program malware uses to run payloads", func(f facts) bool { return f.same(rs(RuleLOLBin), rs(RuleExec)) }},

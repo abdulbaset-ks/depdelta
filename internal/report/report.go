@@ -10,6 +10,7 @@ import (
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/inspect"
 	"github.com/abdulbaset-ks/depdelta/internal/version"
 )
 
@@ -187,8 +188,52 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 		return "deprecated by its maintainers"
 	case analyze.FlagMajor:
 		return "major version bump"
+	case analyze.FlagMalicious, analyze.FlagSuspicious:
+		label := "suspicious code"
+		if f == analyze.FlagMalicious {
+			label = "code looks malicious"
+		}
+		if c.Inspection == nil {
+			return label
+		}
+		return label + ": " + strings.Join(c.Inspection.Reasons, "; ")
+	case analyze.FlagTyposquat:
+		if c.Typosquat != nil {
+			return fmt.Sprintf("name looks like the popular package %s (%s)", c.Typosquat.Target, c.Typosquat.How)
+		}
+		return "name looks like a popular package"
+	case analyze.FlagProvenanceLost:
+		return "published without the provenance or trusted publishing the previous version had (a sign of a stolen token)"
+	case analyze.FlagNewPublisher:
+		return fmt.Sprintf("published by %s; the previous version by %s", inspect.Sanitize(c.Publisher), inspect.Sanitize(c.PreviousPublisher))
 	}
 	return string(f)
+}
+
+// evidenceLines describes inspection findings as "file:line: snippet".
+func evidenceLines(c analyze.Change, n int) []string {
+	if c.Inspection == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range c.Inspection.Findings {
+		if len(out) == n {
+			break
+		}
+		loc := f.File
+		if f.Line > 0 {
+			loc = fmt.Sprintf("%s:%d", f.File, f.Line)
+		}
+		line := loc + " [" + string(f.Rule) + "]"
+		if f.InstallTime {
+			line += " (runs at install)"
+		}
+		if f.Snippet != "" {
+			line += ": " + f.Snippet
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func otherFlags(c analyze.Change) []analyze.Flag {

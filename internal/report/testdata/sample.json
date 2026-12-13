@@ -6,12 +6,12 @@
   },
   "summary": {
     "files": 2,
-    "changes": 7,
+    "changes": 9,
     "by_kind": {
-      "added": 2,
+      "added": 3,
       "downgraded": 1,
       "removed": 1,
-      "upgraded": 3
+      "upgraded": 4
     },
     "introduced_vulns_by_severity": {
       "moderate": 1,
@@ -20,12 +20,16 @@
     "introduced_vulns": 2,
     "resolved_vulns": 1,
     "remaining_vulns": 1,
-    "flagged_changes": 4,
+    "flagged_changes": 6,
     "by_flag": {
       "install-script": 1,
       "license-changed": 1,
       "major": 1,
+      "malicious-code": 1,
+      "new-publisher": 1,
+      "provenance-lost": 1,
       "recent": 1,
+      "typosquat": 1,
       "vulnerable": 2
     }
   },
@@ -117,6 +121,59 @@
           "license": "MIT"
         },
         {
+          "name": "lodahs",
+          "kind": "added",
+          "to": [
+            "1.0.0"
+          ],
+          "typosquat": {
+            "target": "lodash",
+            "how": "swaps two letters"
+          },
+          "flags": [
+            "typosquat"
+          ]
+        },
+        {
+          "name": "@scope/ui-kit",
+          "kind": "upgraded",
+          "from": [
+            "2.4.1"
+          ],
+          "to": [
+            "2.4.2"
+          ],
+          "license": "MIT",
+          "inspection": {
+            "level": "malicious",
+            "reasons": [
+              "collects system or environment details at install time and sends them out"
+            ],
+            "findings": [
+              {
+                "rule": "install-hook",
+                "file": "package.json",
+                "snippet": "postinstall: node setup.js",
+                "install_time": true
+              },
+              {
+                "rule": "env-harvest",
+                "file": "setup.js",
+                "line": 7,
+                "snippet": "const d = JSON.stringify(process.env) // `|` @team",
+                "install_time": true
+              }
+            ]
+          },
+          "publisher": "new-account",
+          "previous_publisher": "GitHub Actions",
+          "flags": [
+            "malicious-code",
+            "provenance-lost",
+            "new-publisher"
+          ]
+        },
+        {
           "name": "minimist",
           "kind": "removed",
           "from": [
@@ -186,5 +243,6 @@
     }
   ],
   "vulns_checked": true,
-  "metadata_checked": true
+  "metadata_checked": true,
+  "code_inspected": true
 }

@@ -13,8 +13,10 @@ import (
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/inspect"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
+	"github.com/abdulbaset-ks/depdelta/internal/typo"
 	"github.com/abdulbaset-ks/depdelta/internal/version"
 )
 
@@ -31,6 +33,7 @@ func sample() Data {
 		Result: &analyze.Result{
 			VulnsChecked:    true,
 			MetadataChecked: true,
+			CodeInspected:   true,
 			Files: []analyze.File{
 				{
 					Path: "web/package-lock.json", Format: lockfile.FormatNpm, Ecosystem: lockfile.Npm,
@@ -44,6 +47,18 @@ func sample() Data {
 							Flags: []analyze.Flag{analyze.FlagRecent, analyze.FlagLicenseChanged, analyze.FlagMajor}},
 						{Name: "lodash", Kind: diff.Upgraded, From: []string{"4.17.20"}, To: []string{"4.17.21"}, License: "MIT",
 							Resolved: []analyze.Vuln{vuln("GHSA-35jh-r3h4-6jhm", osv.High, "Command Injection in lodash")}},
+						{Name: "lodahs", Kind: diff.Added, To: []string{"1.0.0"},
+							Typosquat: &typo.Match{Target: "lodash", How: "swaps two letters"},
+							Flags:     []analyze.Flag{analyze.FlagTyposquat}},
+						{Name: "@scope/ui-kit", Kind: diff.Upgraded, From: []string{"2.4.1"}, To: []string{"2.4.2"}, License: "MIT",
+							Publisher: "new-account", PreviousPublisher: "GitHub Actions",
+							Inspection: &analyze.Inspection{Level: inspect.Malicious,
+								Reasons: []string{"collects system or environment details at install time and sends them out"},
+								Findings: []inspect.Finding{
+									{Rule: inspect.RuleInstallHook, File: "package.json", Snippet: "postinstall: node setup.js", InstallTime: true},
+									{Rule: inspect.RuleEnvHarvest, File: "setup.js", Line: 7, Snippet: "const d = JSON.stringify(process.env) // `|` @team", InstallTime: true},
+								}},
+							Flags: []analyze.Flag{analyze.FlagMalicious, analyze.FlagProvenanceLost, analyze.FlagNewPublisher}},
 						{Name: "minimist", Kind: diff.Removed, From: []string{"1.2.5"}},
 						{Name: "qs", Kind: diff.Downgraded, From: []string{"6.11.0"}, To: []string{"6.10.0"}, License: "BSD-3-Clause",
 							Remaining: []analyze.Vuln{vuln("GHSA-hrpp-h998-j3pp", osv.High, "qs vulnerable to Prototype Pollution", "6.10.3")}},

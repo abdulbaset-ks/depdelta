@@ -21,6 +21,7 @@ import (
 	"github.com/abdulbaset-ks/depdelta/internal/gitutil"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
+	"github.com/abdulbaset-ks/depdelta/internal/registry"
 	"github.com/abdulbaset-ks/depdelta/internal/report"
 	"github.com/abdulbaset-ks/depdelta/internal/version"
 )
@@ -62,6 +63,10 @@ type options struct {
 	color       string
 	offline     bool
 	noMetadata  bool
+	noInspect   bool
+	npmURL      string
+	pypiURL     string
+	cratesURL   string
 	verbose     bool
 	showVersion bool
 	osvURL      string
@@ -97,16 +102,20 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.StringVar(&o.format, "f", "text", "shorthand for --format")
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
-	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (install-script, recent, license-changed,\ndeprecated, major), comma-separated")
+	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-changed,\ndeprecated, major), comma-separated")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
 	fset.StringVar(&o.lockType, "type", "", "lockfile type when it cannot be told from the file name\n(e.g. requirements.txt for a file named deps.lock)")
 	fset.StringVar(&o.color, "color", "auto", "color text output: auto, always or never")
 	fset.BoolVar(&o.offline, "offline", false, "skip all network checks; only list the changes")
 	fset.BoolVar(&o.noMetadata, "no-metadata", false, "skip license, publish date and deprecation checks (deps.dev)")
+	fset.BoolVar(&o.noInspect, "no-inspect", false, "skip downloading and inspecting the code of new package versions")
 	fset.BoolVar(&o.verbose, "verbose", false, "also list vulnerabilities that were already present")
 	fset.BoolVar(&o.showVersion, "version", false, "print the version and exit")
 	fset.StringVar(&o.osvURL, "osv-url", osv.DefaultURL, "OSV API base URL")
 	fset.StringVar(&o.depsdevURL, "depsdev-url", depsdev.DefaultURL, "deps.dev API base URL")
+	fset.StringVar(&o.npmURL, "npm-registry", registry.DefaultNpmURL, "npm registry base URL, for code inspection")
+	fset.StringVar(&o.pypiURL, "pypi-registry", registry.DefaultPyPIURL, "PyPI base URL, for code inspection")
+	fset.StringVar(&o.cratesURL, "crates-registry", registry.DefaultCratesURL, "crates.io download base URL, for code inspection")
 	fset.Usage = func() {
 		fmt.Fprint(env.Stderr, usage)
 		fset.PrintDefaults()
@@ -181,8 +190,16 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if o.offline && policy.VulnGate {
 		return 0, errors.New("--fail-on with a severity needs vulnerability checks; remove --offline")
 	}
+	if o.offline || o.noInspect {
+		for _, f := range policy.Flags {
+			if f == analyze.FlagMalicious || f == analyze.FlagSuspicious || f == analyze.FlagProvenanceLost || f == analyze.FlagNewPublisher {
+				return 0, fmt.Errorf("--fail-on %s needs code inspection; remove --offline and --no-inspect", f)
+			}
+		}
+	}
 
-	inputs, err := loadInputs(ctx, o, args, forced, env)
+	var skippedFiles []string
+	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles)
 	if err != nil {
 		return 0, err
 	}
@@ -193,11 +210,19 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		if !o.noMetadata {
 			opts.DepsDev = depsdev.NewClient(o.depsdevURL)
 		}
+		if !o.noInspect {
+			reg := registry.NewClient()
+			reg.NpmURL = strings.TrimRight(o.npmURL, "/")
+			reg.PyPIURL = strings.TrimRight(o.pypiURL, "/")
+			reg.CratesURL = strings.TrimRight(o.cratesURL, "/")
+			opts.Registry = reg
+		}
 	}
 	res, err := analyze.Run(ctx, inputs, opts)
 	if err != nil {
 		return 0, err
 	}
+	res.Notes = append(skippedFiles, res.Notes...)
 	violations := res.Violations(policy)
 
 	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now()}
@@ -265,7 +290,7 @@ func parseAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env) ([]analyze.Input, error) {
+func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string) ([]analyze.Input, error) {
 	if len(args) == 2 && o.base == "" && o.head == "" {
 		return loadPair(ctx, args[0], args[1], forced, env)
 	}
@@ -391,11 +416,13 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 			from, to := g.deleted[0], g.added[0]
 			before, err := lockfile.Parse(from.path, from.format, from.oldData)
 			if err != nil {
-				return nil, fmt.Errorf("old version of %w", err)
+				*skipped = append(*skipped, fmt.Sprintf("skipped the old version of %v", err))
+				continue
 			}
 			after, err := lockfile.Parse(to.path, to.format, to.newData)
 			if err != nil {
-				return nil, err
+				*skipped = append(*skipped, fmt.Sprintf("skipped %v", err))
+				continue
 			}
 			after.Warnings = append([]string{fmt.Sprintf("compared with %s, which this change removes (lockfile migration)", from.path)}, after.Warnings...)
 			migrations = append(migrations, analyze.Input{Before: before, After: after})
@@ -412,7 +439,10 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 		for _, c := range cands {
 			in, err := parsePair(c.path, c.format, c.oldData, c.newData)
 			if err != nil {
-				return nil, err
+				// Found by searching the repository, not named by the user:
+				// a broken file (often a test fixture) should not stop the run.
+				*skipped = append(*skipped, "skipped "+err.Error())
+				continue
 			}
 			inputs = append(inputs, in)
 		}

@@ -186,6 +186,21 @@ func TestEvaluate(t *testing.T) {
 		}
 		tallies = append(tallies, cNew, cUp)
 	}
+	// Less popular legitimate packages (the long tail), as new packages.
+	for _, eco := range []string{"npm", "pypi"} {
+		c := &tally{name: "legitimate long tail, new package: " + eco}
+		files, _ := filepath.Glob(filepath.Join(base, "ben2", eco, "*"))
+		sort.Strings(files)
+		for _, p := range files {
+			fname := filepath.Base(p)
+			if !in(fname) {
+				continue
+			}
+			v := Assess(Scan(loadArchive(t, p)))
+			c.add(v.Level, fname, v, show, true)
+		}
+		tallies = append(tallies, c)
+	}
 	t.Logf("split=%s", want)
 	for _, c := range tallies {
 		t.Log(c.String())
