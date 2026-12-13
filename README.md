@@ -52,7 +52,9 @@ With Go 1.26 or newer:
 go install github.com/abdulbaset-ks/depdelta/cmd/depdelta@latest
 ```
 
-Or build from a clone with `go build ./cmd/depdelta`.
+Or download a prebuilt binary for Linux, macOS or Windows from the
+[releases page](https://github.com/abdulbaset-ks/depdelta/releases), or build
+from a clone with `go build ./cmd/depdelta`.
 
 ## Usage
 
@@ -137,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: abdulbaset-ks/depdelta@main
+      - uses: abdulbaset-ks/depdelta@v0.1.0
         with:
           fail-on: high,install-script
 ```
