@@ -16,6 +16,29 @@ All notable changes to this project are documented here. This project follows
 - The Python code that runs on import is found from `top_level.txt` or the
   package name.
 - More test folder names are skipped (`system_test`, `e2e`, `fuzz`, ...).
+- Repository config file `.depdelta.yml` (or `--config FILE`) with `fail-on`,
+  `fail-on-flags`, license `allow`/`deny` lists (new `license-denied` flag) and
+  `ignore` entries for vulnerabilities or packages. Every entry needs a reason
+  and may expire. Ignored findings stay listed in every report, and
+  command-line flags override the file. See [docs/config.md](docs/config.md).
+- **Action:** the `fail-on` input now defaults to empty so the config file
+  applies; with no config file the action still never fails, as before.
+- Fix suggestions: one upgrade per vulnerable package, the smallest version
+  that removes the most of its vulnerabilities, and the command that applies
+  it with the lockfile's tool (npm, Yarn, pnpm, Bun, pip,
+  Pipenv, Poetry, uv, Go, Cargo, Bundler, Composer, dotnet, Gradle), with
+  hints for transitive dependencies. JSON gains `remedy` fields on each
+  vulnerability and on each package.
+  "no fix available" now reads "no fixed version yet".
+- SARIF 2.1.0 output for GitHub Code Scanning: `--format sarif`, or
+  `--sarif FILE` next to another report, and a `sarif` input and output on the
+  action. See [docs/sarif.md](docs/sarif.md).
+- New lockfiles: `Gemfile.lock`/`gems.locked` (RubyGems), `composer.lock`
+  (Packagist), `packages.lock.json` (NuGet), `bun.lock` (npm, inspected like
+  npm) and `gradle.lockfile` (Maven).
+- Releases come with `checksums.txt` and signed build provenance attestations;
+  workflow actions are pinned to commit SHAs. See [docs/verify.md](docs/verify.md).
+- Fixed versions from OSV `GIT` ranges (commit hashes) are no longer shown.
 
 ## 0.2.0 - 2026-12-13
 

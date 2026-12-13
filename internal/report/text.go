@@ -94,7 +94,6 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 	const indent = "      "
 	for _, v := range c.Introduced {
 		fmt.Fprintf(b, "%s%s%s %s%s %s (%s)\n", indent, p.severity(v.Severity), strings.ToUpper(v.Severity.String()), v.ID, p.reset, vulnTitle(v), fixedNote(v))
-		writeTextRemedy(b, indent+"  ", v, p)
 	}
 	for _, f := range otherFlags(c) {
 		color := p.yellow
@@ -119,21 +118,12 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 		if o.Verbose {
 			for _, v := range c.Remaining {
 				fmt.Fprintf(b, "%s%sstill affected: %s %s (%s)%s\n", indent, p.dim, v.ID, v.Severity, fixedNote(v), p.reset)
-				writeTextRemedy(b, indent+"  ", v, p)
 			}
 		} else {
 			fmt.Fprintf(b, "%s%sstill affected by %s already present before (use --verbose)%s\n", indent, p.dim, plural(len(c.Remaining), "known vulnerability"), p.reset)
-			// Several flaws often share one fix: show each distinct one once.
-			seen := map[string]bool{}
-			for _, v := range c.Remaining {
-				key := remedyNote(v) + "\n" + remedyHint(v)
-				if !seen[key] {
-					seen[key] = true
-					writeTextRemedy(b, indent+"  ", v, p)
-				}
-			}
 		}
 	}
+	writeTextRemedy(b, indent, c, p)
 	if len(c.Resolved) > 0 {
 		var ids []string
 		for _, v := range c.Resolved {
@@ -143,14 +133,18 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 	}
 }
 
-// writeTextRemedy writes how to fix v, when a fix exists.
-func writeTextRemedy(b *strings.Builder, indent string, v analyze.Vuln, p palette) {
-	note := remedyNote(v)
+// writeTextRemedy writes the one upgrade that fixes the most of a
+// package's vulnerabilities, and what it leaves.
+func writeTextRemedy(b *strings.Builder, indent string, c analyze.Change, p palette) {
+	note := packageRemedyNote(c)
 	if note == "" {
 		return
 	}
 	fmt.Fprintf(b, "%s%s%s%s\n", indent, p.cyan, note, p.reset)
-	if h := remedyHint(v); h != "" {
+	if w := unfixedNote(c); w != "" {
+		fmt.Fprintf(b, "%s  %s%s%s\n", indent, p.dim, w, p.reset)
+	}
+	if h := c.Remedy.Hint; h != "" {
 		fmt.Fprintf(b, "%s  %s%s%s\n", indent, p.dim, h, p.reset)
 	}
 }

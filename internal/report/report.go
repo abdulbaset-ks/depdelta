@@ -305,6 +305,39 @@ func remedyNote(v analyze.Vuln) string {
 	return s
 }
 
+// packageRemedyNote says how to fix a package, or "" when no upgrade
+// removes any of its vulnerabilities.
+func packageRemedyNote(c analyze.Change) string {
+	r := c.Remedy
+	if r == nil || r.Version == "" {
+		return ""
+	}
+	s := "fix: upgrade to " + r.Version
+	if n := len(r.Fixes) + len(r.Unfixed); n > 1 {
+		if len(r.Unfixed) == 0 {
+			s += fmt.Sprintf(" (fixes all %d)", n)
+		} else {
+			s += fmt.Sprintf(" (fixes %d of %d)", len(r.Fixes), n)
+		}
+	}
+	if r.Transitive {
+		s += ", a transitive dependency"
+	}
+	if r.Command != "" {
+		s += ": " + r.Command
+	}
+	return s
+}
+
+// unfixedNote names what the package fix leaves, or "".
+func unfixedNote(c analyze.Change) string {
+	r := c.Remedy
+	if r == nil || r.Version == "" || len(r.Unfixed) == 0 {
+		return ""
+	}
+	return "not fixed by " + r.Version + ": " + strings.Join(r.Unfixed, ", ")
+}
+
 // remedyHint is the remedy's extra advice, or "".
 func remedyHint(v analyze.Vuln) string {
 	if v.Remedy == nil || v.Remedy.Version == "" {

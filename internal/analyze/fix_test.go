@@ -157,3 +157,50 @@ func TestRemedy(t *testing.T) {
 		})
 	}
 }
+
+func TestPackageFix(t *testing.T) {
+	v := func(id, installed string, ranges ...osv.Range) Vuln {
+		x := Vuln{Vuln: osv.Vuln{ID: id, Ranges: ranges}, Versions: []string{installed}}
+		computeFix(&x)
+		return x
+	}
+	open := func(fixed string) osv.Range { return rng("SEMVER", "introduced", "0", "fixed", fixed) }
+	cases := []struct {
+		name             string
+		installed        string
+		vulns            []Vuln
+		want             string
+		fixes, unfixed   int
+		wantCommandOfVer bool
+	}{
+		{"the highest fix covers all", "1.0.6", []Vuln{
+			v("A", "1.0.6", open("1.0.7")), v("B", "1.0.6", open("1.0.7")), v("C", "1.0.6", open("1.0.8"))},
+			"1.0.8", 3, 0, true},
+		{"a branch fix that another flaw still covers is skipped", "4.17.21", []Vuln{
+			v("A", "4.17.21", open("4.17.23")), v("B", "4.17.21", open("4.18.0"))},
+			"4.18.0", 2, 0, true},
+		{"a flaw with no fix stays listed", "2.0.0", []Vuln{
+			v("A", "2.0.0", open("2.0.1")), v("B", "2.0.0", rng("SEMVER", "introduced", "0"))},
+			"2.0.1", 1, 1, true},
+		{"the fix of an older branch does not count", "2.0.0", []Vuln{
+			v("A", "2.0.0", rng("SEMVER", "introduced", "0", "fixed", "1.5.0", "introduced", "2.0.0", "fixed", "2.0.1")),
+			v("B", "2.0.0", rng("SEMVER", "introduced", "2.0.0", "fixed", "3.0.0"))},
+			"3.0.0", 2, 0, true},
+		{"no fix at all", "1.0.0", []Vuln{v("A", "1.0.0", rng("SEMVER", "introduced", "0"))}, "", 0, 1, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ch := diff.Change{Name: "pkg", To: []string{c.installed}, New: []lockfile.Package{{Name: "pkg", Version: c.installed}}}
+			pf := packageFix(c.vulns, ch, tool{lockfile.ToolNpm, "package-lock.json"})
+			if pf.Version != c.want || len(pf.Fixes) != c.fixes || len(pf.Unfixed) != c.unfixed {
+				t.Fatalf("got %+v, want version %q with %d fixed and %d not", pf, c.want, c.fixes, c.unfixed)
+			}
+			if c.wantCommandOfVer && pf.Command != "npm install pkg@"+c.want {
+				t.Errorf("command = %q", pf.Command)
+			}
+		})
+	}
+	if packageFix(nil, diff.Change{}, tool{}) != nil {
+		t.Error("no vulnerabilities should give no fix")
+	}
+}

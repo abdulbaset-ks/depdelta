@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: depdelta
-        uses: abdulbaset-ks/depdelta@v0.2.0
+        uses: abdulbaset-ks/depdelta@v0.3.0
         with:
           fail-on: high,malicious-code
           sarif: "true"

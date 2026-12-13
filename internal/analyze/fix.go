@@ -26,6 +26,17 @@ type Remedy struct {
 	Transitive bool `json:"transitive,omitempty"`
 }
 
+// PackageFix is the one upgrade that removes the most of a package's
+// vulnerabilities, so a reader gets one answer per package rather than one
+// per advisory.
+type PackageFix struct {
+	Remedy
+	// Fixes lists the vulnerabilities that Version removes.
+	Fixes []string `json:"fixes,omitempty"`
+	// Unfixed lists the ones still present at Version, or with no fix yet.
+	Unfixed []string `json:"unfixed,omitempty"`
+}
+
 // tool is the program and path of the lockfile a change came from.
 type tool struct {
 	name lockfile.Tool
@@ -149,6 +160,61 @@ func fixedEvents(ranges []osv.Range) []string {
 		}
 	}
 	return out
+}
+
+// packageFix picks the smallest version that removes the most of vs (the
+// vulnerabilities left after a change) and the command that applies it.
+// It returns nil when vs is empty.
+func packageFix(vs []Vuln, c diff.Change, t tool) *PackageFix {
+	if len(vs) == 0 {
+		return nil
+	}
+	var candidates, affected []string
+	for _, v := range vs {
+		if v.Fix != "" && !contains(candidates, v.Fix) {
+			candidates = append(candidates, v.Fix)
+		}
+		for _, ver := range v.Versions {
+			if !contains(affected, ver) {
+				affected = append(affected, ver)
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return diff.CompareVersions(candidates[i], candidates[j]) < 0 })
+	best, bestCount := "", 0
+	for _, cand := range candidates {
+		n := 0
+		for _, v := range vs {
+			if fixedAt(v, cand) {
+				n++
+			}
+		}
+		if n > bestCount {
+			best, bestCount = cand, n
+		}
+	}
+	pf := &PackageFix{}
+	for _, v := range vs {
+		if best != "" && fixedAt(v, best) {
+			pf.Fixes = append(pf.Fixes, v.ID)
+		} else {
+			pf.Unfixed = append(pf.Unfixed, v.ID)
+		}
+	}
+	pf.Remedy = *remedy(Vuln{Versions: affected, Fix: best}, c, t)
+	return pf
+}
+
+// fixedAt reports whether upgrading every affected copy of a package to
+// target removes v.
+func fixedAt(v Vuln, target string) bool {
+	if v.Fix == "" || diff.CompareVersions(target, highestVersion(v.Versions)) <= 0 {
+		return false
+	}
+	if len(v.Ranges) == 0 {
+		return diff.CompareVersions(target, v.Fix) >= 0 // no range detail: trust the fix
+	}
+	return !covered(affectedSpans(v.Ranges), target)
 }
 
 // addRemedies sets a remedy on each vulnerability left after a change.

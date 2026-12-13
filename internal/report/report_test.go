@@ -35,6 +35,24 @@ func sample() Data {
 		v.Remedy = &r
 		return v
 	}
+	// pkgFix is the package-level remedy that analyze derives from them.
+	pkgFix := func(vs ...analyze.Vuln) *analyze.PackageFix {
+		pf := &analyze.PackageFix{Remedy: *vs[0].Remedy}
+		for _, v := range vs {
+			if v.Fix != "" {
+				pf.Fixes = append(pf.Fixes, v.ID)
+			} else {
+				pf.Unfixed = append(pf.Unfixed, v.ID)
+			}
+		}
+		return pf
+	}
+	expressVuln := withRemedy(vuln("GHSA-rv95-896h-c2vc", osv.Moderate, "Express.js Open Redirect in malformed URLs", "4.19.2", "5.0.0-beta.3"),
+		analyze.Remedy{Version: "4.19.2", Command: "npm install express@4.19.2"})
+	qsVuln := withRemedy(vuln("GHSA-hrpp-h998-j3pp", osv.High, "qs vulnerable to Prototype Pollution", "6.10.3"),
+		analyze.Remedy{Version: "6.10.3", Command: "npm update qs", Transitive: true,
+			Hint: `if the packages that depend on it do not allow 6.10.3 yet, add an "overrides" entry for qs to package.json`})
+	netVuln := withRemedy(vuln("GO-2025-0001", osv.Unknown, ""), analyze.Remedy{Hint: "no fixed version yet"})
 	return Data{
 		Result: &analyze.Result{
 			VulnsChecked:    true,
@@ -47,8 +65,7 @@ func sample() Data {
 					Changes: []analyze.Change{
 						{Name: "esbuild", Kind: diff.Added, To: []string{"0.19.0"}, License: "MIT", Flags: []analyze.Flag{analyze.FlagInstallScript}},
 						{Name: "express", Kind: diff.Added, To: []string{"4.17.1"}, License: "MIT",
-							Introduced: []analyze.Vuln{withRemedy(vuln("GHSA-rv95-896h-c2vc", osv.Moderate, "Express.js Open Redirect in malformed URLs", "4.19.2", "5.0.0-beta.3"),
-								analyze.Remedy{Version: "4.19.2", Command: "npm install express@4.19.2"})},
+							Introduced: []analyze.Vuln{expressVuln}, Remedy: pkgFix(expressVuln),
 							Flags: []analyze.Flag{analyze.FlagVulnerable}},
 						{Name: "left-pad", Kind: diff.Upgraded, From: []string{"1.3.0"}, To: []string{"2.0.0"}, License: "WTFPL", PreviousLicense: "MIT", PublishedAt: &published,
 							Flags: []analyze.Flag{analyze.FlagRecent, analyze.FlagLicenseChanged, analyze.FlagMajor}},
@@ -68,14 +85,12 @@ func sample() Data {
 							Flags: []analyze.Flag{analyze.FlagMalicious, analyze.FlagProvenanceLost, analyze.FlagNewPublisher}},
 						{Name: "minimist", Kind: diff.Removed, From: []string{"1.2.5"}},
 						{Name: "qs", Kind: diff.Downgraded, From: []string{"6.11.0"}, To: []string{"6.10.0"}, License: "BSD-3-Clause",
-							Remaining: []analyze.Vuln{withRemedy(vuln("GHSA-hrpp-h998-j3pp", osv.High, "qs vulnerable to Prototype Pollution", "6.10.3"),
-								analyze.Remedy{Version: "6.10.3", Command: "npm update qs", Transitive: true,
-									Hint: `if the packages that depend on it do not allow 6.10.3 yet, add an "overrides" entry for qs to package.json`})}},
+							Remaining: []analyze.Vuln{qsVuln}, Remedy: pkgFix(qsVuln)},
 					},
 				},
 				{Path: "go.mod", Format: lockfile.FormatGoMod, Ecosystem: lockfile.Go, Changes: []analyze.Change{
 					{Name: "golang.org/x/net", Kind: diff.Upgraded, From: []string{"v0.17.0"}, To: []string{"v0.33.0"}, License: "BSD-3-Clause",
-						Introduced: []analyze.Vuln{withRemedy(vuln("GO-2025-0001", osv.Unknown, ""), analyze.Remedy{Hint: "no fixed version yet"})}, Flags: []analyze.Flag{analyze.FlagVulnerable}},
+						Introduced: []analyze.Vuln{netVuln}, Remedy: pkgFix(netVuln), Flags: []analyze.Flag{analyze.FlagVulnerable}},
 				}},
 			},
 		},
@@ -123,7 +138,7 @@ func TestText(t *testing.T) {
 	}
 	out := buf.String()
 	if !strings.Contains(out, "\x1b[31m") || !strings.Contains(out, "still affected: GHSA-hrpp-h998-j3pp high") ||
-		!strings.Contains(out, "fix: upgrade to 6.10.3 (transitive dependency): npm update qs") {
+		!strings.Contains(out, "fix: upgrade to 6.10.3, a transitive dependency: npm update qs") {
 		t.Errorf("verbose colored output missing parts:\n%s", out)
 	}
 }

@@ -99,6 +99,9 @@ type Change struct {
 	Publisher         string `json:"publisher,omitempty"`
 	PreviousPublisher string `json:"previous_publisher,omitempty"`
 	Flags             []Flag `json:"flags,omitempty"`
+	// Remedy is the one upgrade that removes the most of the package's
+	// introduced and remaining vulnerabilities.
+	Remedy *PackageFix `json:"remedy,omitempty"`
 }
 
 // Inspection summarizes what code inspection found in a new version.
@@ -250,6 +253,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
 			addRemedies(out.Introduced, c, tools[w.file])
 			addRemedies(out.Remaining, c, tools[w.file])
+			out.Remedy = packageFix(append(append([]Vuln{}, out.Introduced...), out.Remaining...), c, tools[w.file])
 		}
 		if c.Kind == diff.Added {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
