@@ -1,8 +1,11 @@
 package lockfile
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -236,19 +239,36 @@ type pnpmLock struct {
 }
 
 func parsePnpm(data []byte) ([]Package, []string, error) {
-	var lock pnpmLock
-	if err := yaml.Unmarshal(data, &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid pnpm-lock.yaml: %w", err)
+	// pnpm 11+ writes two YAML documents: one locking pnpm itself, then the
+	// project's lockfile. Read them all.
+	type entry = struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
 	}
-	keys := make([]string, 0, len(lock.Packages))
-	for k := range lock.Packages {
+	all := map[string]entry{}
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	for {
+		var lock pnpmLock
+		err := dec.Decode(&lock)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid pnpm-lock.yaml: %w", err)
+		}
+		for k, e := range lock.Packages {
+			all[k] = e
+		}
+	}
+	keys := make([]string, 0, len(all))
+	for k := range all {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	var pkgs []Package
 	skipped := 0
 	for _, k := range keys {
-		e := lock.Packages[k]
+		e := all[k]
 		name, version := parsePnpmKey(k)
 		if e.Name != "" && e.Version != "" {
 			name, version = e.Name, e.Version

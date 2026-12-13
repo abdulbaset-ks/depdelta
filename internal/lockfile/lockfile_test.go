@@ -86,6 +86,28 @@ func TestJavaScriptLockfilesAgree(t *testing.T) {
 	}
 }
 
+func TestPnpmMultiDocument(t *testing.T) {
+	// pnpm 12 locks itself in a first YAML document.
+	lf := parseFixture(t, "pnpm-v12/pnpm-lock.yaml")
+	var got []string
+	hasPnpm := false
+	for _, id := range ids(lf) {
+		if strings.HasPrefix(id, "pnpm@") {
+			hasPnpm = true
+		}
+		if strings.HasPrefix(id, "pnpm@") || strings.HasPrefix(id, "@pnpm/") {
+			continue
+		}
+		got = append(got, id)
+	}
+	if !hasPnpm {
+		t.Error("the pnpm package from the first document is missing")
+	}
+	if !reflect.DeepEqual(got, jsTree) {
+		t.Errorf("packages =\n%v\nwant\n%v", got, jsTree)
+	}
+}
+
 func TestNpmV3(t *testing.T) {
 	lf := parseFixture(t, "npm/new/package-lock.json")
 	if len(lf.Packages) != 79 {
@@ -174,7 +196,10 @@ func TestDetect(t *testing.T) {
 		"web/yarn.lock":                 FormatYarn,
 		"pnpm-lock.yaml":                FormatPnpm,
 		"requirements.txt":              FormatRequirements,
-		"requirements/dev.txt":          "",
+		"requirements/dev.txt":          FormatRequirements,
+		`py\requirements\test.txt`:      FormatRequirements,
+		"docs/notes.txt":                "",
+		"requirements-notes/x.txt":      "",
 		"dev-requirements.txt":          FormatRequirements,
 		"requirements-test.TXT":         FormatRequirements,
 		"Pipfile.lock":                  FormatPipfile,

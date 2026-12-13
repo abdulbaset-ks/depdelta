@@ -63,6 +63,8 @@ func fakeOSV(t *testing.T, failFirst int32) (*httptest.Server, *int32) {
 		"GHSA-page2": `{"id":"GHSA-page2","summary":"Only on page two","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N"}],"affected":[]}`,
 		"GHSA-gone":  `{"id":"GHSA-gone","withdrawn":"2024-01-01T00:00:00Z","affected":[]}`,
 		"MAL-2024-1": `{"id":"MAL-2024-1","summary":"Malicious code in evil","affected":[]}`,
+		"RUSTSEC-info": `{"id":"RUSTSEC-info","summary":"oldcrate - no longer maintained",
+			"affected":[{"package":{"name":"oldcrate","ecosystem":"npm"},"database_specific":{"informational":"unmaintained"}}]}`,
 	}
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +94,8 @@ func fakeOSV(t *testing.T, failFirst int32) (*httptest.Server, *int32) {
 					res["vulns"] = []v{{"GHSA-page2"}}
 				case q.Package.Name == "evil":
 					res["vulns"] = []v{{"MAL-2024-1"}}
+				case q.Package.Name == "oldcrate":
+					res["vulns"] = []v{{"RUSTSEC-info"}}
 				}
 				results = append(results, res)
 			}
@@ -118,7 +122,8 @@ func TestQuery(t *testing.T) {
 	lodash := lockfile.Package{Name: "lodash", Version: "4.17.20", Ecosystem: lockfile.Npm}
 	evil := lockfile.Package{Name: "evil", Version: "1.0.0", Ecosystem: lockfile.Npm}
 	clean := lockfile.Package{Name: "clean", Version: "1.0.0", Ecosystem: lockfile.Npm}
-	res, err := c.Query(context.Background(), []lockfile.Package{lodash, evil, clean})
+	old := lockfile.Package{Name: "oldcrate", Version: "1.0.0", Ecosystem: lockfile.Npm}
+	res, err := c.Query(context.Background(), []lockfile.Package{lodash, evil, clean, old})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +146,12 @@ func TestQuery(t *testing.T) {
 	}
 	if lv[1].ID != "GHSA-page2" || lv[1].Severity != Low {
 		t.Errorf("page 2 vuln = %+v", lv[1])
+	}
+	if ov := res[Key(old)]; len(ov) != 1 || ov[0].Severity != Low || ov[0].Informational != "unmaintained" {
+		t.Errorf("informational notice = %+v, want low and unmaintained", ov)
+	}
+	if lv[0].Informational != "" {
+		t.Error("a real advisory must not be marked informational")
 	}
 	if ev := res[Key(evil)]; len(ev) != 1 || ev[0].Severity != Critical {
 		t.Errorf("malicious package = %+v, want critical", ev)

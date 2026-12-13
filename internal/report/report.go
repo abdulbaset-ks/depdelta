@@ -216,6 +216,9 @@ func vulnTitle(v analyze.Vuln) string {
 	if s == "" {
 		s = "(no summary)"
 	}
+	if v.Informational != "" {
+		s = "[" + v.Informational + "] " + s
+	}
 	return s
 }
 

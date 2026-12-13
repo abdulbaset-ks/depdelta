@@ -39,8 +39,8 @@ Summary: 6 changes in 1 file (3 added, 2 upgraded, 1 removed)
 
 | Ecosystem | Files |
 |---|---|
-| npm | `package-lock.json` (v1, v2, v3), `npm-shrinkwrap.json`, `yarn.lock` (Yarn 1 and Yarn 2+), `pnpm-lock.yaml` (v5, v6, v9) |
-| Python | `requirements*.txt` (exact `==` pins), `Pipfile.lock`, `poetry.lock`, `uv.lock` |
+| npm | `package-lock.json` (v1, v2, v3), `npm-shrinkwrap.json`, `yarn.lock` (Yarn 1 and Yarn 2+), `pnpm-lock.yaml` (v5, v6, v9, and pnpm 11+ files with two documents) |
+| Python | `requirements*.txt` and `requirements/*.txt` (exact `==` pins), `Pipfile.lock`, `poetry.lock`, `uv.lock` |
 | Go | `go.mod` (with `replace` directives) |
 | Rust | `Cargo.lock` |
 
@@ -81,7 +81,11 @@ depdelta --base main --format json | jq '.summary'
 With `--base`, depdelta compares against the **merge base**, like
 `git diff main...`, so changes that landed on `main` after your branch split
 off are not shown in reverse. Lockfiles under `node_modules/`, `vendor/` and
-`.venv/` are ignored.
+`.venv/` are ignored. When a change switches package managers in a folder (for
+example deletes `yarn.lock` and adds `pnpm-lock.yaml`, or replaces
+`requirements.txt` with `uv.lock`), depdelta compares the old lockfile with the
+new one, so you see what really changed instead of everything removed and
+re-added.
 
 ### Flags
 
@@ -132,7 +136,7 @@ jobs:
   depdelta:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: abdulbaset-ks/depdelta@main
         with:
           fail-on: high,install-script
@@ -174,7 +178,8 @@ Notes:
    `GHSA-` and a `GO-` ID) are merged. A vulnerability is **introduced** when
    it affects a new version but no version that was there before, and
    **resolved** when the reverse is true. Severity comes from the advisory
-   database, or is computed from the CVSS v3 vector.
+   database, or is computed from the CVSS v3 vector. Informational notices,
+   such as RustSec's "unmaintained", are shown as low.
 3. License, publish date and deprecation come from
    [deps.dev](https://deps.dev). Install scripts come from the npm lockfile
    itself.

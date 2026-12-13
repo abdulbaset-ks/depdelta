@@ -278,3 +278,29 @@ func TestParseAge(t *testing.T) {
 		}
 	}
 }
+
+func TestLockfileMigration(t *testing.T) {
+	dir := newRepo(t)
+	// The feature branch moves web/ from yarn to pnpm.
+	if err := os.Remove(filepath.Join(dir, "web", "yarn.lock")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "web", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/new/pnpm-lock.yaml"))
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "switch to pnpm")
+	r := runCLI(t, dir, "--base", "main", "--offline")
+	if r.code != ExitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	for _, want := range []string{
+		"web/pnpm-lock.yaml (npm): 3 added, 2 upgraded, 1 removed",
+		"compared with web/yarn.lock, which this change removes (lockfile migration)",
+	} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("missing %q in:\n%s", want, r.stdout)
+		}
+	}
+	if strings.Contains(r.stdout, "web/yarn.lock (npm)") {
+		t.Errorf("yarn.lock should not be reported separately:\n%s", r.stdout)
+	}
+}

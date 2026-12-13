@@ -62,7 +62,10 @@ type Vuln struct {
 	Score float64 `json:"cvss_score,omitempty"`
 	// Fixed lists versions that fix the vulnerability for this package.
 	Fixed []string `json:"fixed_in,omitempty"`
-	URL   string   `json:"url"`
+	// Informational is set for advisories that are notices rather than
+	// vulnerabilities, such as RustSec's "unmaintained" or "unsound".
+	Informational string `json:"informational,omitempty"`
+	URL           string `json:"url"`
 }
 
 // Client talks to the OSV API.
@@ -105,7 +108,8 @@ type record struct {
 			Severity any `json:"severity"`
 		} `json:"ecosystem_specific"`
 		DatabaseSpecific struct {
-			Severity any `json:"severity"`
+			Severity      any    `json:"severity"`
+			Informational string `json:"informational"`
 		} `json:"database_specific"`
 	} `json:"affected"`
 }
@@ -322,6 +326,8 @@ func build(group []*record, p lockfile.Package) Vuln {
 	v := Vuln{ID: group[0].ID}
 	var label Severity
 	malicious := false
+	informational := ""
+	advisory := false // at least one record is a real vulnerability
 	aliases := map[string]bool{}
 	fixed := map[string]bool{}
 	for _, r := range group {
@@ -342,9 +348,13 @@ func build(group []*record, p lockfile.Package) Vuln {
 		if strings.HasPrefix(r.ID, "MAL-") {
 			malicious = true
 		}
+		recInfo := ""
 		for _, a := range r.Affected {
 			if a.Package.Name != p.Name || !sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
 				continue
+			}
+			if a.DatabaseSpecific.Informational != "" {
+				recInfo = a.DatabaseSpecific.Informational
 			}
 			for _, rg := range a.Ranges {
 				for _, e := range rg.Events {
@@ -353,6 +363,11 @@ func build(group []*record, p lockfile.Package) Vuln {
 					}
 				}
 			}
+		}
+		if recInfo != "" {
+			informational = recInfo
+		} else {
+			advisory = true
 		}
 	}
 	if v.Summary == "" {
@@ -367,6 +382,14 @@ func build(group []*record, p lockfile.Package) Vuln {
 	v.Severity = label
 	if v.Severity == Unknown {
 		v.Severity = fromScore(v.Score)
+	}
+	// A notice (unmaintained, unsound) with no real advisory behind it is
+	// shown, but ranked low so that it does not trip severity gates.
+	if !advisory && informational != "" {
+		v.Informational = informational
+		if label == Unknown {
+			v.Severity = Low
+		}
 	}
 	if malicious {
 		v.Severity = Critical

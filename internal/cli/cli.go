@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -328,7 +329,13 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 		sort.Strings(paths)
 	}
 
-	var inputs []analyze.Input
+	type candidate struct {
+		path                string
+		format              lockfile.Format
+		oldData, newData    []byte
+		oldExists, newExist bool
+	}
+	var cands []*candidate
 	for _, p := range paths {
 		format := forced
 		if format == "" {
@@ -337,22 +344,86 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 				return nil, fmt.Errorf("%s: unknown lockfile type; use --type", p)
 			}
 		}
-		oldData, _, err := repo.Show(ctx, baseCommit, p)
-		if err != nil {
+		c := &candidate{path: p, format: format}
+		if c.oldData, c.oldExists, err = repo.Show(ctx, baseCommit, p); err != nil {
 			return nil, err
 		}
-		var newData []byte
 		if headCommit != "" {
-			if newData, _, err = repo.Show(ctx, headCommit, p); err != nil {
+			if c.newData, c.newExist, err = repo.Show(ctx, headCommit, p); err != nil {
 				return nil, err
 			}
 		} else {
-			newData, err = os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(p)))
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.newData, err = os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(p)))
+			switch {
+			case err == nil:
+				c.newExist = true
+			case !errors.Is(err, fs.ErrNotExist):
 				return nil, err
 			}
 		}
-		in, err := parsePair(p, format, oldData, newData)
+		cands = append(cands, c)
+	}
+
+	// A lockfile migration (yarn.lock to pnpm-lock.yaml, requirements.txt to
+	// uv.lock) deletes one lockfile and adds another in the same folder.
+	// Compare the two, instead of reporting everything removed and re-added.
+	if len(args) == 0 {
+		type group struct{ deleted, added []*candidate }
+		groups := map[string]*group{}
+		for _, c := range cands {
+			key := path.Dir(c.path) + "|" + string(c.format.Ecosystem())
+			if groups[key] == nil {
+				groups[key] = &group{}
+			}
+			switch {
+			case c.oldExists && !c.newExist:
+				groups[key].deleted = append(groups[key].deleted, c)
+			case !c.oldExists && c.newExist:
+				groups[key].added = append(groups[key].added, c)
+			}
+		}
+		paired := map[*candidate]bool{}
+		var migrations []analyze.Input
+		for _, g := range groups {
+			if len(g.deleted) != 1 || len(g.added) != 1 || g.deleted[0].format == g.added[0].format {
+				continue
+			}
+			from, to := g.deleted[0], g.added[0]
+			before, err := lockfile.Parse(from.path, from.format, from.oldData)
+			if err != nil {
+				return nil, fmt.Errorf("old version of %w", err)
+			}
+			after, err := lockfile.Parse(to.path, to.format, to.newData)
+			if err != nil {
+				return nil, err
+			}
+			after.Warnings = append([]string{fmt.Sprintf("compared with %s, which this change removes (lockfile migration)", from.path)}, after.Warnings...)
+			migrations = append(migrations, analyze.Input{Before: before, After: after})
+			paired[from], paired[to] = true, true
+		}
+		var rest []*candidate
+		for _, c := range cands {
+			if !paired[c] {
+				rest = append(rest, c)
+			}
+		}
+		cands = rest
+		var inputs []analyze.Input
+		for _, c := range cands {
+			in, err := parsePair(c.path, c.format, c.oldData, c.newData)
+			if err != nil {
+				return nil, err
+			}
+			inputs = append(inputs, in)
+		}
+		inputs = append(inputs, migrations...)
+		sort.SliceStable(inputs, func(i, j int) bool { return inputs[i].After.Path < inputs[j].After.Path })
+		return inputs, nil
+	}
+
+	var inputs []analyze.Input
+	for _, c := range cands {
+		in, err := parsePair(c.path, c.format, c.oldData, c.newData)
 		if err != nil {
 			return nil, err
 		}

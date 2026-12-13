@@ -72,6 +72,9 @@ var parsers = map[Format]parser{
 	FormatCargo:        {CratesIO, parseCargo},
 }
 
+// Ecosystem returns the ecosystem a format belongs to.
+func (f Format) Ecosystem() Ecosystem { return parsers[f].ecosystem }
+
 // Formats lists every supported format name, sorted.
 func Formats() []string {
 	out := make([]string, 0, len(parsers))
@@ -118,8 +121,12 @@ func Detect(path string) (Format, bool) {
 		return FormatCargo, true
 	}
 	lower := strings.ToLower(base)
-	if strings.HasSuffix(lower, ".txt") && strings.Contains(lower, "requirements") {
-		return FormatRequirements, true
+	if strings.HasSuffix(lower, ".txt") {
+		// requirements.txt, dev-requirements.txt, requirements/test.txt
+		dir := strings.ToLower(strings.ReplaceAll(path, `\`, "/"))
+		if strings.Contains(lower, "requirements") || strings.HasSuffix(strings.TrimSuffix(dir, "/"+lower), "requirements") {
+			return FormatRequirements, true
+		}
 	}
 	return "", false
 }
