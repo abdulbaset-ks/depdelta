@@ -131,7 +131,7 @@ func TestPlaceholderVersion(t *testing.T) {
 }
 
 func TestSanitize(t *testing.T) {
-	if got := Sanitize("a\x1b[31mb‮c"); got != "a?[31mb?c" {
+	if got := Sanitize("a\x1b[31mb\u202ec"); got != "a?[31mb?c" {
 		t.Errorf("Sanitize = %q", got)
 	}
 }
