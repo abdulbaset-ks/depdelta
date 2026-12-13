@@ -17,8 +17,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: Test
@@ -35,8 +35,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -54,7 +54,7 @@ jobs:
     name: Action self-test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Make a commit that changes a lockfile
         run: |
           git config user.name ci && git config user.email ci@example.com
@@ -70,11 +70,13 @@ jobs:
           base: HEAD~1
           fail-on: high
           comment: "false"
+          sarif: "true"
       - name: Check the result
         env:
           OUTCOME: ${{ steps.depdelta.outcome }}
           FAILED: ${{ steps.depdelta.outputs.failed }}
           REPORT: ${{ steps.depdelta.outputs.report }}
+          SARIF: ${{ steps.depdelta.outputs.sarif }}
         run: |
           set -x
           test "$OUTCOME" = failure
@@ -82,3 +84,5 @@ jobs:
           grep -q '<!-- depdelta -->' "$REPORT"
           grep -q 'demo/package-lock.json' "$REPORT"
           grep -q 'GHSA-' "$REPORT"
+          grep -q '"version": "2.1.0"' "$SARIF"
+          grep -q '"ruleId": "GHSA-' "$SARIF"

@@ -13,14 +13,28 @@
 | Package | Version | Finding |
 |---|---|---|
 | `@scope/ui-kit`<br><sub>web/package-lock.json</sub> | 2.4.1 → 2.4.2 | 🚨 **code looks malicious:** collects system or environment details at install time and sends them out<br><sub>`package.json [install-hook] (runs at install): postinstall: node setup.js`</sub><br><sub>`setup.js:7 [env-harvest] (runs at install): const d = JSON.stringify(process.env) // '/' @team`</sub> |
-| `golang.org/x/net`<br><sub>go.mod</sub> | v0.17.0 → v0.33.0 | ⚫ **unknown** [GO-2025-0001](https://osv.dev/vulnerability/GO-2025-0001): \(no summary\) · no fix available |
-| `express`<br><sub>web/package-lock.json</sub> | 4.17.1 | 🟡 **moderate** [GHSA-rv95-896h-c2vc](https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc): Express.js Open Redirect in malformed URLs · fixed in 4.19.2, 5.0.0-beta.3 |
+| `golang.org/x/net`<br><sub>go.mod</sub> | v0.17.0 → v0.33.0 | ⚫ **unknown** [GO-2025-0001](https://osv.dev/vulnerability/GO-2025-0001): \(no summary\) · no fixed version yet |
+| `express`<br><sub>web/package-lock.json</sub> | 4.17.1 | 🟡 **moderate** [GHSA-rv95-896h-c2vc](https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc): Express.js Open Redirect in malformed URLs · fixed in 4.19.2 |
 | `lodahs`<br><sub>web/package-lock.json</sub> | 1.0.0 | 🎭 name looks like the popular package lodash \(swaps two letters\) |
 | `@scope/ui-kit`<br><sub>web/package-lock.json</sub> | 2.4.1 → 2.4.2 | 🔓 published without the provenance or trusted publishing the previous version had \(a sign of a stolen token\) |
 | `esbuild`<br><sub>web/package-lock.json</sub> | 0.19.0 | ⚠️ runs an install script |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ published 26 hours ago |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ license changed: MIT → WTFPL |
 | `@scope/ui-kit`<br><sub>web/package-lock.json</sub> | 2.4.1 → 2.4.2 | ⚠️ published by new-account; the previous version by GitHub Actions |
+
+**How to fix**
+
+| Package | Version | Upgrade to | Command |
+|---|---|---|---|
+| `express`<br><sub>web/package-lock.json</sub> | 4.17.1 | **4.19.2** | `npm install express@4.19.2` |
+
+<details><summary>How to fix 1 package with vulnerabilities already present before this change</summary>
+
+| Package | Version | Upgrade to | Command |
+|---|---|---|---|
+| `qs`<br><sub>web/package-lock.json</sub> | 6.11.0 → 6.10.0 | **6.10.3**<br><sub>transitive dependency</sub> | `npm update qs`<br><sub>if the packages that depend on it do not allow 6.10.3 yet, add an "overrides" entry for qs to package.json</sub> |
+
+</details>
 
 #### `web/package-lock.json` (npm)
 

@@ -51,11 +51,14 @@ const (
 	// FlagNewPublisher: the new version was published by a different
 	// account than the previous one.
 	FlagNewPublisher Flag = "new-publisher"
+	// FlagLicenseDenied: the package's license is not accepted by the
+	// licenses section of the repository config.
+	FlagLicenseDenied Flag = "license-denied"
 )
 
 // AllFlags lists every flag, in display order.
 var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagInstallScript,
-	FlagRecent, FlagNewPublisher, FlagLicenseChanged, FlagDeprecated, FlagMajor}
+	FlagRecent, FlagNewPublisher, FlagLicenseDenied, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
 type Vuln struct {
@@ -64,23 +67,9 @@ type Vuln struct {
 	// Fix is the lowest fixed version above every affected version, when
 	// one is known: the smallest upgrade that removes the flaw.
 	Fix string `json:"fix,omitempty"`
-}
-
-// computeFix picks the smallest fixed version that is newer than all the
-// affected versions.
-func computeFix(v *Vuln) {
-	highest := ""
-	for _, ver := range v.Versions {
-		if highest == "" || diff.CompareVersions(ver, highest) > 0 {
-			highest = ver
-		}
-	}
-	v.Fix = ""
-	for _, f := range v.Fixed {
-		if diff.CompareVersions(f, highest) > 0 && (v.Fix == "" || diff.CompareVersions(f, v.Fix) < 0) {
-			v.Fix = f
-		}
-	}
+	// Remedy says how to apply the fix, for vulnerabilities that are
+	// present after the change (introduced or remaining).
+	Remedy *Remedy `json:"remedy,omitempty"`
 }
 
 // Change is one package change with its findings.
@@ -110,6 +99,12 @@ type Change struct {
 	Publisher         string `json:"publisher,omitempty"`
 	PreviousPublisher string `json:"previous_publisher,omitempty"`
 	Flags             []Flag `json:"flags,omitempty"`
+	// Remedy is the one upgrade that removes the most of the package's
+	// introduced and remaining vulnerabilities.
+	Remedy *PackageFix `json:"remedy,omitempty"`
+	// fixer recomputes Remedy for a subset of the vulnerabilities, after
+	// ignore entries remove some.
+	fixer func([]Vuln) *PackageFix
 }
 
 // Inspection summarizes what code inspection found in a new version.
@@ -148,6 +143,8 @@ type Result struct {
 	CodeInspected   bool `json:"code_inspected"`
 	// Notes are problems that limited the analysis.
 	Notes []string `json:"notes,omitempty"`
+	// Ignored lists findings suppressed by the repository config.
+	Ignored []Ignored `json:"ignored,omitempty"`
 }
 
 // Input is one lockfile before and after a change.
@@ -186,8 +183,10 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 	}
 	res := &Result{VulnsChecked: opts.OSV != nil, MetadataChecked: opts.DepsDev != nil, CodeInspected: opts.Registry != nil}
 	var all []work
+	var tools []tool
 	for i, in := range inputs {
 		after := in.After
+		tools = append(tools, tool{after.Tool, after.Path})
 		res.Files = append(res.Files, File{
 			Path:      after.Path,
 			Format:    after.Format,
@@ -255,6 +254,11 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To}
 		if vulns != nil {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
+			addRemedies(out.Introduced, c, tools[w.file])
+			addRemedies(out.Remaining, c, tools[w.file])
+			t := tools[w.file]
+			out.fixer = func(vs []Vuln) *PackageFix { return packageFix(vs, c, t) }
+			out.Remedy = out.fixer(append(append([]Vuln{}, out.Introduced...), out.Remaining...))
 		}
 		if c.Kind == diff.Added {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
@@ -395,11 +399,15 @@ func newestOld(w work) (lockfile.Package, bool) {
 	return lockfile.Package{}, false
 }
 
+// license prefers what the registry says (through deps.dev): the license
+// field of a lockfile in a pull request is written by whoever made the
+// change, and the license policy must not trust it over the registry. The
+// lockfile's value is used when deps.dev has none (or is not asked).
 func license(p lockfile.Package, info depsdev.Info) string {
-	if p.License != "" {
-		return p.License
+	if len(info.Licenses) > 0 {
+		return strings.Join(info.Licenses, " AND ")
 	}
-	return strings.Join(info.Licenses, " AND ")
+	return p.License
 }
 
 // normLicense makes "MIT AND Apache-2.0" equal "(Apache-2.0 AND MIT)".

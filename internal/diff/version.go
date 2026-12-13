@@ -25,6 +25,10 @@ func CompareVersions(a, b string) int {
 		} else {
 			y = endToken
 		}
+		// Trailing zeros do not count: 1.0 is 1.0.0 (PEP 440, Maven).
+		if (x.kind == kindEnd && y.isZero()) || (y.kind == kindEnd && x.isZero()) {
+			continue
+		}
 		if c := x.compare(y); c != 0 {
 			return c
 		}
@@ -51,6 +55,8 @@ type token struct {
 }
 
 var endToken = token{kind: kindEnd}
+
+func (t token) isZero() bool { return t.kind == kindNum && t.num == "" }
 
 func (t token) compare(o token) int {
 	if t.kind != o.kind {
@@ -89,10 +95,12 @@ func preRank(s string) int {
 		return 1
 	case "b", "beta":
 		return 2
-	case "c", "rc", "pre", "preview":
+	case "m", "milestone": // Maven: after beta, before release candidates
 		return 3
+	case "c", "rc", "cr", "pre", "preview":
+		return 4
 	}
-	return 4
+	return 5
 }
 
 func tokenize(v string) []token {
@@ -122,12 +130,23 @@ func tokenize(v string) []token {
 				j++
 			}
 			word := v[i:j]
+			i = j
+			switch word {
+			case "final", "ga", "release":
+				continue // Maven: the release itself (5.4.0.Final is 5.4.0)
+			case "cr":
+				word = "rc" // Maven: same as rc
+			case "milestone":
+				word = "m"
+			}
 			kind := kindPre
-			if word == "post" || word == "r" || word == "rev" || word == "patch" {
+			switch word {
+			case "post", "r", "rev", "patch", "sp", "p", "pl":
+				// Post-releases: PEP 440 .post, Maven service packs (sp),
+				// Composer patch levels (-p1, -pl1).
 				kind = kindPost
 			}
 			out = append(out, token{kind: kind, str: word})
-			i = j
 		default:
 			i++ // separators: . - _
 		}

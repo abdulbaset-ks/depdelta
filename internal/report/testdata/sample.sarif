@@ -1,0 +1,514 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "depdelta",
+          "version": "v0.0.0-test",
+          "informationUri": "https://github.com/abdulbaset-ks/depdelta",
+          "rules": [
+            {
+              "id": "install-script",
+              "name": "InstallScript",
+              "shortDescription": {
+                "text": "Package runs an install script"
+              },
+              "fullDescription": {
+                "text": "A new or updated package runs a script at install time, which can execute any code on developer machines and in CI."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "A new or updated package runs a script at install time, which can execute any code on developer machines and in CI."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "GHSA-rv95-896h-c2vc",
+              "name": "Vulnerability",
+              "shortDescription": {
+                "text": "GHSA-rv95-896h-c2vc: Express.js Open Redirect in malformed URLs"
+              },
+              "fullDescription": {
+                "text": "Express.js Open Redirect in malformed URLs"
+              },
+              "helpUri": "https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc",
+              "help": {
+                "text": "GHSA-rv95-896h-c2vc: Express.js Open Redirect in malformed URLs. Severity: moderate. Details: https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "vulnerability",
+                  "npm"
+                ]
+              }
+            },
+            {
+              "id": "recent",
+              "name": "RecentRelease",
+              "shortDescription": {
+                "text": "Version published very recently"
+              },
+              "fullDescription": {
+                "text": "The new version was published within the --min-age window. Most malicious releases are found and removed within days."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "The new version was published within the --min-age window. Most malicious releases are found and removed within days."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "security-severity": "2.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "license-changed",
+              "name": "LicenseChanged",
+              "shortDescription": {
+                "text": "License changed"
+              },
+              "fullDescription": {
+                "text": "The declared license differs from the previous version."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "The declared license differs from the previous version."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "tags": [
+                  "license"
+                ]
+              }
+            },
+            {
+              "id": "typosquat",
+              "name": "Typosquat",
+              "shortDescription": {
+                "text": "New package name imitates a popular package"
+              },
+              "fullDescription": {
+                "text": "A newly added package has a name very close to a popular package, a common way to trick people into installing malware."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "A newly added package has a name very close to a popular package, a common way to trick people into installing malware."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "malicious-code",
+              "name": "MaliciousCode",
+              "shortDescription": {
+                "text": "New package code looks malicious"
+              },
+              "fullDescription": {
+                "text": "The new version's code combines behaviors seen in malware, such as an install script that collects secrets and sends them out. Do not install it before reviewing the code."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "The new version's code combines behaviors seen in malware, such as an install script that collects secrets and sends them out. Do not install it before reviewing the code."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "security-severity": "9.0",
+                "tags": [
+                  "security",
+                  "supply-chain",
+                  "malware"
+                ]
+              }
+            },
+            {
+              "id": "provenance-lost",
+              "name": "ProvenanceLost",
+              "shortDescription": {
+                "text": "Published without the provenance the previous version had"
+              },
+              "fullDescription": {
+                "text": "The previous version was published from CI with provenance or trusted publishing and the new one was not, a common sign of a stolen publishing token."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "The previous version was published from CI with provenance or trusted publishing and the new one was not, a common sign of a stolen publishing token."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "security-severity": "7.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "new-publisher",
+              "name": "NewPublisher",
+              "shortDescription": {
+                "text": "Published by a different account"
+              },
+              "fullDescription": {
+                "text": "The new version was published by a different registry account than the previous one."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "The new version was published by a different registry account than the previous one."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "GO-2025-0001",
+              "name": "Vulnerability",
+              "shortDescription": {
+                "text": "GO-2025-0001: (no summary)"
+              },
+              "fullDescription": {
+                "text": "(no summary)"
+              },
+              "helpUri": "https://osv.dev/vulnerability/GO-2025-0001",
+              "help": {
+                "text": "GO-2025-0001: (no summary). Severity: unknown. Details: https://osv.dev/vulnerability/GO-2025-0001"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "vulnerability",
+                  "go"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "install-script",
+          "ruleIndex": 0,
+          "level": "note",
+          "message": {
+            "text": "esbuild 0.19.0 (added): runs an install script"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "da7c89720fb3190c6421a7bdaf755d8f"
+          },
+          "properties": {
+            "change": "added",
+            "ecosystem": "npm",
+            "package": "esbuild",
+            "versions": [
+              "0.19.0"
+            ]
+          }
+        },
+        {
+          "ruleId": "GHSA-rv95-896h-c2vc",
+          "ruleIndex": 1,
+          "level": "warning",
+          "message": {
+            "text": "express 4.17.1 (added) introduces GHSA-rv95-896h-c2vc (moderate): Express.js Open Redirect in malformed URLs (fixed in 4.19.2); fix: upgrade to 4.19.2: npm install express@4.19.2"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "6a8d4698e9ab98f87be8945dddfb34c9"
+          },
+          "properties": {
+            "change": "added",
+            "ecosystem": "npm",
+            "package": "express",
+            "versions": [
+              "4.17.1"
+            ]
+          }
+        },
+        {
+          "ruleId": "recent",
+          "ruleIndex": 2,
+          "level": "note",
+          "message": {
+            "text": "left-pad 1.3.0 → 2.0.0 (upgraded): published 26 hours ago"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "bbf58ca842f9e68ce0b1db39c8c84056"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "npm",
+            "package": "left-pad",
+            "versions": [
+              "2.0.0"
+            ]
+          }
+        },
+        {
+          "ruleId": "license-changed",
+          "ruleIndex": 3,
+          "level": "note",
+          "message": {
+            "text": "left-pad 1.3.0 → 2.0.0 (upgraded): license changed: MIT → WTFPL"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "21d58bd835596256430771ecc21303e6"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "npm",
+            "package": "left-pad",
+            "versions": [
+              "2.0.0"
+            ]
+          }
+        },
+        {
+          "ruleId": "typosquat",
+          "ruleIndex": 4,
+          "level": "error",
+          "message": {
+            "text": "lodahs 1.0.0 (added): name looks like the popular package lodash (swaps two letters)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "3ce9d8c787d56918d4ba7f00ce6015a2"
+          },
+          "properties": {
+            "change": "added",
+            "ecosystem": "npm",
+            "package": "lodahs",
+            "versions": [
+              "1.0.0"
+            ]
+          }
+        },
+        {
+          "ruleId": "malicious-code",
+          "ruleIndex": 5,
+          "level": "error",
+          "message": {
+            "text": "@scope/ui-kit 2.4.1 → 2.4.2 (upgraded): code looks malicious: collects system or environment details at install time and sends them out. Evidence: package.json [install-hook] (runs at install): postinstall: node setup.js; setup.js:7 [env-harvest] (runs at install): const d = JSON.stringify(process.env) // `|` @team"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "e0cd5a9130a5a4ec133c7544d6cde27a"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "npm",
+            "package": "@scope/ui-kit",
+            "versions": [
+              "2.4.2"
+            ]
+          }
+        },
+        {
+          "ruleId": "provenance-lost",
+          "ruleIndex": 6,
+          "level": "warning",
+          "message": {
+            "text": "@scope/ui-kit 2.4.1 → 2.4.2 (upgraded): published without the provenance or trusted publishing the previous version had (a sign of a stolen token)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "204500016ed7931ea633770afadd3e6b"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "npm",
+            "package": "@scope/ui-kit",
+            "versions": [
+              "2.4.2"
+            ]
+          }
+        },
+        {
+          "ruleId": "new-publisher",
+          "ruleIndex": 7,
+          "level": "note",
+          "message": {
+            "text": "@scope/ui-kit 2.4.1 → 2.4.2 (upgraded): published by new-account; the previous version by GitHub Actions"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "dff09aa3d34562cf4f324a5608187e79"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "npm",
+            "package": "@scope/ui-kit",
+            "versions": [
+              "2.4.2"
+            ]
+          }
+        },
+        {
+          "ruleId": "GO-2025-0001",
+          "ruleIndex": 8,
+          "level": "warning",
+          "message": {
+            "text": "golang.org/x/net v0.17.0 → v0.33.0 (upgraded) introduces GO-2025-0001 (unknown): (no summary) (no fixed version yet)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "go.mod"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "c55fc2c99993d4f21ffa43e98c2b504c"
+          },
+          "properties": {
+            "change": "upgraded",
+            "ecosystem": "Go",
+            "package": "golang.org/x/net",
+            "versions": [
+              "v0.33.0"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

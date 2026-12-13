@@ -26,6 +26,8 @@ type Summary struct {
 	Remaining       int            `json:"remaining_vulns"`
 	Flagged         int            `json:"flagged_changes"`
 	ByFlag          map[string]int `json:"by_flag"`
+	// Ignored counts findings suppressed by the repository config.
+	Ignored int `json:"ignored_findings,omitempty"`
 }
 
 // Summarize counts a result.
@@ -49,6 +51,9 @@ func Summarize(r *analyze.Result) Summary {
 			}
 		}
 	}
+	for _, i := range r.Ignored {
+		s.Ignored += i.Count()
+	}
 	return s
 }
 
@@ -69,6 +74,9 @@ type Data struct {
 	Violations []string
 	// Policy is the --fail-on value, for display.
 	Policy string
+	// PolicyFile names the config file the policy came from; empty when it
+	// came from --fail-on.
+	PolicyFile string
 	// MinAge is the --min-age setting, for display.
 	MinAge time.Duration
 	Now    time.Time
@@ -182,6 +190,8 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 			return "published " + age(now, *c.PublishedAt)
 		}
 		return "published very recently"
+	case analyze.FlagLicenseDenied:
+		return fmt.Sprintf("license %s is not allowed by the repository config", c.License)
 	case analyze.FlagLicenseChanged:
 		return fmt.Sprintf("license changed: %s → %s", c.PreviousLicense, c.License)
 	case analyze.FlagDeprecated:
@@ -246,14 +256,97 @@ func otherFlags(c analyze.Change) []analyze.Flag {
 	return out
 }
 
+// ignoredWhat says what an ignore entry suppressed: "lodash 4.17.21:
+// GHSA-xxxx, install-script".
+func ignoredWhat(i analyze.Ignored) string {
+	what := append([]string{}, i.Vulns...)
+	for _, f := range i.Flags {
+		what = append(what, string(f))
+	}
+	pkg := i.Package
+	if len(i.Versions) > 0 {
+		pkg += " " + strings.Join(i.Versions, ", ")
+	}
+	return pkg + ": " + strings.Join(what, ", ")
+}
+
+// ignoredWhy is the reason given for an ignore entry, and its end date.
+func ignoredWhy(i analyze.Ignored) string {
+	why := inspect.Sanitize(i.Reason)
+	if i.Expires != "" {
+		why += " (until " + i.Expires + ")"
+	}
+	return why
+}
+
 func fixedNote(v analyze.Vuln) string {
 	switch {
 	case v.Fix != "":
 		return "fixed in " + v.Fix
 	case len(v.Fixed) == 0:
-		return "no fix available"
+		return "no fixed version yet"
+	case v.Remedy != nil:
+		// The fixes listed are for older versions than the one installed.
+		return "no newer fixed version yet (fixed only in " + strings.Join(v.Fixed, ", ") + ")"
 	}
 	return "fixed in " + strings.Join(v.Fixed, ", ")
+}
+
+// remedyNote says how to apply a fix, or "" when there is none to apply.
+func remedyNote(v analyze.Vuln) string {
+	r := v.Remedy
+	if r == nil || r.Version == "" {
+		return ""
+	}
+	s := "fix: upgrade to " + r.Version
+	if r.Transitive {
+		s += " (transitive dependency)"
+	}
+	if r.Command != "" {
+		s += ": " + r.Command
+	}
+	return s
+}
+
+// packageRemedyNote says how to fix a package, or "" when no upgrade
+// removes any of its vulnerabilities.
+func packageRemedyNote(c analyze.Change) string {
+	r := c.Remedy
+	if r == nil || r.Version == "" {
+		return ""
+	}
+	s := "fix: upgrade to " + r.Version
+	if n := len(r.Fixes) + len(r.Unfixed); n > 1 {
+		if len(r.Unfixed) == 0 {
+			s += fmt.Sprintf(" (fixes all %d)", n)
+		} else {
+			s += fmt.Sprintf(" (fixes %d of %d)", len(r.Fixes), n)
+		}
+	}
+	if r.Transitive {
+		s += ", a transitive dependency"
+	}
+	if r.Command != "" {
+		s += ": " + r.Command
+	}
+	return s
+}
+
+// unfixedNote names what the package fix leaves, or "".
+func unfixedNote(c analyze.Change) string {
+	r := c.Remedy
+	if r == nil || r.Version == "" || len(r.Unfixed) == 0 {
+		return ""
+	}
+	return "not fixed by " + r.Version + ": " + strings.Join(r.Unfixed, ", ")
+}
+
+// remedyHint is the remedy's extra advice, or "".
+func remedyHint(v analyze.Vuln) string {
+	if v.Remedy == nil || v.Remedy.Version == "" {
+		return ""
+	}
+	return v.Remedy.Hint
 }
 
 func vulnTitle(v analyze.Vuln) string {
@@ -275,4 +368,12 @@ func sortedFlagCounts(m map[string]int) []string {
 		}
 	}
 	return out
+}
+
+// PolicyLabel says which policy failed and where it came from.
+func PolicyLabel(d Data) string {
+	if d.PolicyFile != "" {
+		return "fail-on " + d.Policy + " in " + d.PolicyFile
+	}
+	return "--fail-on " + d.Policy
 }

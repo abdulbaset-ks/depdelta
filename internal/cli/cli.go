@@ -48,7 +48,9 @@ Examples:
   depdelta HEAD~1:poetry.lock poetry.lock
 
 Supported: package-lock.json, npm-shrinkwrap.json, yarn.lock, pnpm-lock.yaml,
-requirements*.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod, Cargo.lock
+bun.lock, requirements*.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod,
+Cargo.lock, Gemfile.lock, gems.locked, composer.lock, packages.lock.json,
+gradle.lockfile, buildscript-gradle.lockfile
 
 Flags:
 `
@@ -57,7 +59,10 @@ type options struct {
 	base, head  string
 	format      string
 	output      string
+	sarif       string
 	failOn      string
+	failOnSet   bool // --fail-on was given, so it overrides the config file
+	config      string
 	minAge      string
 	lockType    string
 	color       string
@@ -98,11 +103,13 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.SetOutput(env.Stderr)
 	fset.StringVar(&o.base, "base", "", "git revision to compare against (default HEAD when no files are given)")
 	fset.StringVar(&o.head, "head", "", "git revision with the changes (default: the working tree)")
-	fset.StringVar(&o.format, "format", "text", "output format: text, markdown or json")
+	fset.StringVar(&o.format, "format", "text", "output format: text, markdown, json or sarif")
 	fset.StringVar(&o.format, "f", "text", "shorthand for --format")
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
-	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-changed,\ndeprecated, major), comma-separated")
+	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
+	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-denied,\nlicense-changed, deprecated, major), comma-separated; overrides the config file")
+	fset.StringVar(&o.config, "config", "", "read the config from this file (default: .depdelta.yml in the repository root)")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
 	fset.StringVar(&o.lockType, "type", "", "lockfile type when it cannot be told from the file name\n(e.g. requirements.txt for a file named deps.lock)")
 	fset.StringVar(&o.color, "color", "auto", "color text output: auto, always or never")
@@ -128,6 +135,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if err != nil {
 		return ExitError
 	}
+	fset.Visit(func(f *flag.Flag) { o.failOnSet = o.failOnSet || f.Name == "fail-on" })
 	if o.showVersion {
 		fmt.Fprintln(env.Stdout, "depdelta", version.Version)
 		return ExitOK
@@ -164,18 +172,34 @@ func parseInterspersed(fset *flag.FlagSet, args []string) ([]string, error) {
 
 func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	switch o.format {
-	case "text", "markdown", "md", "json":
+	case "text", "markdown", "md", "json", "sarif":
 	default:
-		return 0, fmt.Errorf("unknown --format %q (use text, markdown or json)", o.format)
+		return 0, fmt.Errorf("unknown --format %q (use text, markdown, json or sarif)", o.format)
 	}
 	switch o.color {
 	case "auto", "always", "never":
 	default:
 		return 0, fmt.Errorf("unknown --color %q (use auto, always or never)", o.color)
 	}
+	cfg, err := loadConfig(ctx, o, env)
+	if err != nil {
+		return 0, err
+	}
+	// source names where the policy came from, for error messages.
+	source := "--fail-on"
+	if cfg != nil && !o.failOnSet {
+		o.failOn = cfg.FailOnValue()
+		source = "fail-on in " + cfg.Path + " (override with --fail-on)"
+	}
 	policy, err := analyze.ParsePolicy(o.failOn)
 	if err != nil {
 		return 0, err
+	}
+	if o.sarif == "-" {
+		return 0, errors.New("--sarif needs a file name; use --format sarif to write SARIF to standard output")
+	}
+	if o.sarif != "" && o.output != "" && o.output != "-" && absPath(o.sarif, env.Dir) == absPath(o.output, env.Dir) {
+		return 0, errors.New("--sarif and --output name the same file; use --format sarif or a different file")
 	}
 	minAge, err := parseAge(o.minAge)
 	if err != nil {
@@ -188,20 +212,27 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		}
 	}
 	if o.offline && policy.VulnGate {
-		return 0, errors.New("--fail-on with a severity needs vulnerability checks; remove --offline")
+		return 0, fmt.Errorf("%s: a severity needs vulnerability checks; remove --offline", source)
 	}
 	if o.offline || o.noInspect {
 		for _, f := range policy.Flags {
 			if f == analyze.FlagMalicious || f == analyze.FlagSuspicious || f == analyze.FlagProvenanceLost || f == analyze.FlagNewPublisher {
-				return 0, fmt.Errorf("--fail-on %s needs code inspection; remove --offline and --no-inspect", f)
+				return 0, fmt.Errorf("%s: %s needs code inspection; remove --offline and --no-inspect", source, f)
 			}
 		}
 	}
 
 	var skippedFiles []string
-	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles)
+	var baseCommit string
+	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles, &baseCommit)
 	if err != nil {
 		return 0, err
+	}
+	// A change that edits the config also edits the policy that judges it.
+	// Say so, so a reviewer looks at that edit too.
+	var configNotes []string
+	if baseCommit != "" {
+		configNotes = configChanges(ctx, o, env, baseCommit)
 	}
 
 	opts := analyze.Options{MinAge: minAge, Now: env.Now}
@@ -222,10 +253,19 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	res.Notes = append(skippedFiles, res.Notes...)
+	res.Notes = append(append(configNotes, skippedFiles...), res.Notes...)
+	if cfg != nil {
+		res.ApplyLicensePolicy(cfg.Licenses)
+		ignores, expired := cfg.ActiveIgnores(env.Now())
+		res.Notes = append(res.Notes, expired...)
+		res.ApplyIgnores(ignores)
+	}
 	violations := res.Violations(policy)
 
 	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now()}
+	if cfg != nil && !o.failOnSet {
+		data.PolicyFile = cfg.Path
+	}
 	var out io.Writer = env.Stdout
 	var file *os.File
 	if o.output != "" && o.output != "-" {
@@ -233,7 +273,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(env.Dir, path)
 		}
-		if file, err = os.Create(path); err != nil {
+		if file, err = createReport(path); err != nil {
 			return 0, err
 		}
 		defer file.Close()
@@ -244,6 +284,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		err = report.JSON(out, data)
 	case "markdown", "md":
 		err = report.Markdown(out, data)
+	case "sarif":
+		err = report.SARIF(out, data)
 	default:
 		color := o.color == "always" || (o.color == "auto" && file == nil && env.IsTerminal &&
 			env.Getenv("NO_COLOR") == "" && env.Getenv("TERM") != "dumb")
@@ -257,10 +299,15 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 			return 0, err
 		}
 	}
+	if o.sarif != "" {
+		if err := writeSARIF(o.sarif, env.Dir, data); err != nil {
+			return 0, err
+		}
+	}
 	if len(violations) > 0 {
 		if file != nil || o.format != "text" {
 			// The report went elsewhere or is not for people; say why we fail.
-			fmt.Fprintf(env.Stderr, "depdelta: --fail-on %s: %d problem(s)\n", o.failOn, len(violations))
+			fmt.Fprintf(env.Stderr, "depdelta: %s: %d problem(s)\n", report.PolicyLabel(data), len(violations))
 			for _, v := range violations {
 				fmt.Fprintln(env.Stderr, "  -", v)
 			}
@@ -268,6 +315,38 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		return ExitFailed, nil
 	}
 	return ExitOK, nil
+}
+
+// writeSARIF writes the extra SARIF report asked for with --sarif, so one
+// run can make both a readable report and a Code Scanning upload.
+func writeSARIF(path, dir string, data report.Data) error {
+	f, err := createReport(absPath(path, dir))
+	if err != nil {
+		return err
+	}
+	if err := report.SARIF(f, data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// createReport creates or truncates a report file. It refuses a path that
+// is a symbolic link or not a regular file: in CI the work tree is the
+// pull request's, and a link it plants there must not redirect the write.
+func createReport(path string) (*os.File, error) {
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to write %s: it is a symbolic link or not a regular file", path)
+	}
+	return os.Create(path)
+}
+
+// absPath resolves a file name given on the command line against dir.
+func absPath(path, dir string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	return filepath.Clean(path)
 }
 
 // parseAge reads durations like "7d", "36h" or "0".
@@ -290,7 +369,7 @@ func parseAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string) ([]analyze.Input, error) {
+func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string, baseOut *string) ([]analyze.Input, error) {
 	if len(args) == 2 && o.base == "" && o.head == "" {
 		return loadPair(ctx, args[0], args[1], forced, env)
 	}
@@ -327,6 +406,7 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 	if mb, err := repo.MergeBase(ctx, baseCommit, other); err == nil {
 		baseCommit = mb
 	}
+	*baseOut = baseCommit
 
 	var paths []string
 	if len(args) > 0 {

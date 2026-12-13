@@ -26,13 +26,23 @@ func TestCompareVersions(t *testing.T) {
 		{"2.0.0", "10.0.0"},
 		{"2026.1.1", "2026.11.20"},
 		{"4.17.20", "4.17.21"},
+		// Maven and Composer qualifiers.
+		{"6.0.0-M3", "6.0.0-RC1"},
+		{"1.0.0-milestone1", "1.0.0-rc1"},
+		{"1.0.0-beta2", "1.0.0-M1"},
+		{"1.0", "1.0-sp1"},
+		{"1.0.0", "1.0.0-p1"},
+		{"5.4.0.Final", "5.4.1.Final"},
+		{"7.1.3", "7.1.3.1"},
 	}
 	for _, c := range less {
 		if CompareVersions(c[0], c[1]) != -1 || CompareVersions(c[1], c[0]) != 1 {
 			t.Errorf("expected %s < %s", c[0], c[1])
 		}
 	}
-	equal := [][2]string{{"1.0.0", "v1.0.0"}, {"1.0.0+build1", "1.0.0+build2"}, {"1.01", "1.1"}}
+	equal := [][2]string{{"1.0.0", "v1.0.0"}, {"1.0.0+build1", "1.0.0+build2"}, {"1.01", "1.1"},
+		{"5.4.0.Final", "5.4.0"}, {"2.0.0.RELEASE", "2.0.0"}, {"1.0.0-ga", "1.0.0"}, {"1.0", "1.0.0"},
+		{"1.0.0-cr1", "1.0.0-rc1"}}
 	for _, c := range equal {
 		if CompareVersions(c[0], c[1]) != 0 {
 			t.Errorf("expected %s == %s", c[0], c[1])

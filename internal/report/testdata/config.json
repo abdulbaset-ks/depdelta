@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "tool": {
+    "name": "depdelta",
+    "version": "v0.0.0-test"
+  },
+  "summary": {
+    "files": 1,
+    "changes": 3,
+    "by_kind": {
+      "added": 2,
+      "upgraded": 1
+    },
+    "introduced_vulns_by_severity": {},
+    "introduced_vulns": 0,
+    "resolved_vulns": 0,
+    "remaining_vulns": 0,
+    "flagged_changes": 1,
+    "by_flag": {
+      "license-denied": 1
+    },
+    "ignored_findings": 3
+  },
+  "failed": true,
+  "violations": [
+    "package-lock.json: gpl-thing is flagged license-denied"
+  ],
+  "files": [
+    {
+      "path": "package-lock.json",
+      "format": "package-lock.json",
+      "ecosystem": "npm",
+      "changes": [
+        {
+          "name": "gpl-thing",
+          "kind": "added",
+          "to": [
+            "1.0.0"
+          ],
+          "license": "GPL-3.0-only",
+          "flags": [
+            "license-denied"
+          ]
+        },
+        {
+          "name": "lodash",
+          "kind": "upgraded",
+          "from": [
+            "4.17.20"
+          ],
+          "to": [
+            "4.17.21"
+          ],
+          "license": "MIT"
+        },
+        {
+          "name": "esbuild",
+          "kind": "added",
+          "to": [
+            "0.19.0"
+          ],
+          "license": "MIT"
+        }
+      ]
+    }
+  ],
+  "vulns_checked": true,
+  "metadata_checked": true,
+  "code_inspected": true,
+  "notes": [
+    ".depdelta.yml:12: ignore entry for GHSA-old expired on 2026-12-01 and no longer applies (reason was: waiting for a fix)"
+  ],
+  "ignored": [
+    {
+      "path": "package-lock.json",
+      "package": "lodash",
+      "versions": [
+        "4.17.21"
+      ],
+      "vulns": [
+        "GHSA-35jh-r3h4-6jhm"
+      ],
+      "reason": "only used at build time, never on *user* input",
+      "expires": "2027-01-31"
+    },
+    {
+      "path": "package-lock.json",
+      "package": "esbuild",
+      "versions": [
+        "0.19.0"
+      ],
+      "flags": [
+        "install-script",
+        "recent"
+      ],
+      "reason": "downloads its own binary; reviewed"
+    }
+  ]
+}

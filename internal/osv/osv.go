@@ -66,6 +66,23 @@ type Vuln struct {
 	// vulnerabilities, such as RustSec's "unmaintained" or "unsound".
 	Informational string `json:"informational,omitempty"`
 	URL           string `json:"url"`
+	// Ranges are the affected version ranges for this package, used to pick
+	// the right fix. They are left out of JSON reports.
+	Ranges []Range `json:"-"`
+}
+
+// Range is one affected range as OSV records it: events such as
+// {"introduced": "1.0.0"} and {"fixed": "1.2.3"}, in their listed order.
+type Range struct {
+	// Type is SEMVER, ECOSYSTEM or GIT.
+	Type   string
+	Events []Event
+}
+
+// Event is one range event. Kind is introduced, fixed, last_affected or limit.
+type Event struct {
+	Kind    string
+	Version string
 }
 
 // Client talks to the OSV API.
@@ -102,6 +119,7 @@ type record struct {
 		} `json:"package"`
 		Severity []score `json:"severity"`
 		Ranges   []struct {
+			Type   string              `json:"type"`
 			Events []map[string]string `json:"events"`
 		} `json:"ranges"`
 		EcosystemSpecific struct {
@@ -350,18 +368,26 @@ func build(group []*record, p lockfile.Package) Vuln {
 		}
 		recInfo := ""
 		for _, a := range r.Affected {
-			if a.Package.Name != p.Name || !sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
+			if !lockfile.SameName(p.Ecosystem, a.Package.Name, p.Name) || !sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
 				continue
 			}
 			if a.DatabaseSpecific.Informational != "" {
 				recInfo = a.DatabaseSpecific.Informational
 			}
 			for _, rg := range a.Ranges {
+				out := Range{Type: rg.Type}
 				for _, e := range rg.Events {
-					if f := e["fixed"]; f != "" {
+					// GIT ranges fix in a commit, not a version.
+					if f := e["fixed"]; f != "" && rg.Type != "GIT" {
 						fixed[f] = true
 					}
+					for _, kind := range []string{"introduced", "fixed", "last_affected", "limit"} {
+						if ver, ok := e[kind]; ok {
+							out.Events = append(out.Events, Event{Kind: kind, Version: ver})
+						}
+					}
 				}
+				v.Ranges = append(v.Ranges, out)
 			}
 		}
 		if recInfo != "" {
@@ -450,7 +476,7 @@ func severityOf(r *record, p lockfile.Package) (Severity, float64) {
 	consider(r.DatabaseSpecific.Severity)
 	scores(r.Severity)
 	for _, a := range r.Affected {
-		if a.Package.Name == p.Name && sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
+		if lockfile.SameName(p.Ecosystem, a.Package.Name, p.Name) && sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
 			consider(a.EcosystemSpecific.Severity)
 			consider(a.DatabaseSpecific.Severity)
 			scores(a.Severity)

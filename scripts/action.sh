@@ -52,7 +52,9 @@ for rev in "$base" "${INPUT_HEAD:-}"; do
   fi
 done
 
-args=(--base "$base" --format markdown --fail-on "${INPUT_FAIL_ON:-none}" --min-age "${INPUT_MIN_AGE:-7d}")
+args=(--base "$base" --format markdown --min-age "${INPUT_MIN_AGE:-7d}")
+# Without the input, fail-on comes from .depdelta.yml (or is none).
+[[ -n "${INPUT_FAIL_ON:-}" ]] && args+=(--fail-on "$INPUT_FAIL_ON")
 [[ -n "${INPUT_HEAD:-}" ]] && args+=(--head "$INPUT_HEAD")
 # shellcheck disable=SC2206 # word splitting of extra args is intended
 [[ -n "${INPUT_ARGS:-}" ]] && args+=(${INPUT_ARGS})
@@ -64,6 +66,18 @@ fi
 
 report="${RUNNER_TEMP:-/tmp}/depdelta-report.md"
 args+=(--output "$report")
+
+# Optional SARIF file for Code Scanning, written by the same run.
+sarif="${INPUT_SARIF:-}"
+if [[ "$sarif" == "true" ]]; then
+  sarif="${RUNNER_TEMP:-/tmp}/depdelta.sarif"
+elif [[ "$sarif" == "false" ]]; then
+  sarif=""
+fi
+if [[ -n "$sarif" ]]; then
+  mkdir -p "$(dirname -- "$sarif")"
+  args+=(--sarif "$sarif")
+fi
 
 # ---- run ----
 set +e
@@ -80,6 +94,7 @@ failed=false
 {
   echo "failed=$failed"
   echo "report=$report"
+  echo "sarif=$sarif"
 } >> "${GITHUB_OUTPUT:-/dev/null}"
 cat "$report" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
@@ -100,6 +115,6 @@ if [[ "${INPUT_COMMENT:-true}" == "true" && -n "${PR_NUMBER:-}" ]]; then
 fi
 
 if [[ "$failed" == true ]]; then
-  echo "::error::depdelta: the fail-on policy (${INPUT_FAIL_ON}) was violated; see the report."
+  echo "::error::depdelta: the fail-on policy (${INPUT_FAIL_ON:-from .depdelta.yml}) was violated; see the report."
   exit 1
 fi

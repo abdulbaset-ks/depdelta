@@ -209,6 +209,9 @@ func TestFilePairWithAPIs(t *testing.T) {
 	if r.code != ExitOK || !strings.Contains(r.stdout, "HIGH GHSA-test test flaw (fixed in 4.17.22)") {
 		t.Fatalf("exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
+	if !strings.Contains(r.stdout, "fix: upgrade to 4.17.22: pnpm update lodash@4.17.22") {
+		t.Errorf("missing the fix command:\n%s", r.stdout)
+	}
 
 	// Flags after positional arguments, failing policy, report to a file.
 	args := append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--fail-on", "high", "-f", "markdown", "-o", "report.md"}, api...)
@@ -227,6 +230,63 @@ func TestFilePairWithAPIs(t *testing.T) {
 	r = runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--fail-on", "critical,install-script"}, api...)...)
 	if r.code != ExitOK {
 		t.Errorf("critical-only policy should pass a high vuln: exit %d %s", r.code, r.stderr)
+	}
+}
+
+func TestSARIF(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "old", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/old/pnpm-lock.yaml"))
+	write(t, filepath.Join(dir, "new", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/new/pnpm-lock.yaml"))
+	api := fakeAPIs(t)
+	type sarif struct {
+		Version string
+		Runs    []struct {
+			Results []struct {
+				RuleID    string
+				Level     string
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string }
+					}
+				}
+			}
+		}
+	}
+	check := func(name string, data []byte) {
+		t.Helper()
+		var log sarif
+		if err := json.Unmarshal(data, &log); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, data)
+		}
+		if log.Version != "2.1.0" || len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 {
+			t.Fatalf("%s: unexpected SARIF:\n%s", name, data)
+		}
+		res := log.Runs[0].Results[0]
+		if res.RuleID != "GHSA-test" || res.Level != "error" || res.Locations[0].PhysicalLocation.ArtifactLocation.URI != "new/pnpm-lock.yaml" {
+			t.Errorf("%s: unexpected result %+v", name, res)
+		}
+	}
+
+	r := runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--format", "sarif"}, api...)...)
+	if r.code != ExitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	check("stdout", []byte(r.stdout))
+
+	// --sarif writes a second report next to the main one, even when the
+	// policy fails, so the action can upload it.
+	r = runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "-f", "markdown", "-o", "report.md",
+		"--sarif", "out.sarif", "--fail-on", "high"}, api...)...)
+	if r.code != ExitFailed {
+		t.Fatalf("expected exit 1, got %d: %s", r.code, r.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "out.sarif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("out.sarif", data)
+	if md, err := os.ReadFile(filepath.Join(dir, "report.md")); err != nil || !strings.HasPrefix(string(md), "<!-- depdelta -->") {
+		t.Errorf("report.md: %v\n%s", err, md)
 	}
 }
 
@@ -251,6 +311,8 @@ func TestErrors(t *testing.T) {
 		{[]string{"--head", "x"}, "--head needs --base"},
 		{[]string{"--offline"}, "not inside a git repository"},
 		{[]string{"--bogus"}, "flag provided but not defined"},
+		{[]string{"--sarif", "-", "a", "b"}, "--sarif needs a file name"},
+		{[]string{"-o", "out.sarif", "--sarif", "./out.sarif", "a", "b"}, "name the same file"},
 	}
 	for _, c := range cases {
 		r := runCLI(t, dir, c.args...)
@@ -393,5 +455,25 @@ func TestCodeInspection(t *testing.T) {
 	r = runCLI(t, dir, append([]string{"--no-inspect"}, args...)...)
 	if r.code != ExitError || !strings.Contains(r.stderr, "inspection") {
 		t.Errorf("--no-inspect with --fail-on malicious-code: code %d, stderr %q", r.code, r.stderr)
+	}
+}
+
+func TestReportFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	write(t, target, []byte("keep\n"))
+	if err := os.Symlink(target, filepath.Join(dir, "out.sarif")); err != nil {
+		t.Skip(err)
+	}
+	write(t, filepath.Join(dir, "old", "requirements.txt"), []byte("a==1.0\n"))
+	write(t, filepath.Join(dir, "new", "requirements.txt"), []byte("a==1.1\n"))
+	for _, flag := range []string{"--sarif", "--output"} {
+		r := runCLI(t, dir, "old/requirements.txt", "new/requirements.txt", "--offline", flag, "out.sarif")
+		if r.code != ExitError || !strings.Contains(r.stderr, "symbolic link") {
+			t.Errorf("%s: exit %d: %s", flag, r.code, r.stderr)
+		}
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep\n" {
+		t.Errorf("target changed: %q", b)
 	}
 }

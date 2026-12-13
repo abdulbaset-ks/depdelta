@@ -5,7 +5,10 @@ package lockfile
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Ecosystem names follow the OSV schema (https://ossf.github.io/osv-schema/).
@@ -18,16 +21,34 @@ const (
 	CratesIO Ecosystem = "crates.io"
 )
 
+// Ecosystems with lockfile support but no code inspection.
+const (
+	RubyGems  Ecosystem = "RubyGems"
+	Packagist Ecosystem = "Packagist"
+	NuGet     Ecosystem = "NuGet"
+	Maven     Ecosystem = "Maven"
+)
+
+// Ecosystems lists every ecosystem a supported lockfile can belong to.
+var Ecosystems = []Ecosystem{Npm, PyPI, Go, CratesIO, RubyGems, Packagist, NuGet, Maven}
+
 // Package is one resolved package version found in a lockfile.
 type Package struct {
 	Name      string
 	Version   string
 	Ecosystem Ecosystem
-	// License is set when the lockfile itself records it (npm v7+).
+	// License is set when the lockfile itself records it (npm v7+, Composer).
 	License string
 	// InstallScript is true when the lockfile records that the package runs
 	// install-time scripts (npm v7+ "hasInstallScript").
 	InstallScript bool
+	// Transitive is true when the lockfile shows that no project depends on
+	// the package directly. False means direct, or that the lockfile does
+	// not say (requirements.txt, Pipfile.lock, poetry.lock, yarn v1).
+	Transitive bool
+	// Dev is true when the lockfile records the package as needed only for
+	// development (Composer "packages-dev").
+	Dev bool
 }
 
 // Lockfile is a parsed lockfile.
@@ -36,6 +57,8 @@ type Lockfile struct {
 	Format    Format
 	Ecosystem Ecosystem
 	Packages  []Package
+	// Tool is the program that manages the lockfile, for fix commands.
+	Tool Tool
 	// Warnings describe entries that were skipped, such as unpinned requirements.
 	Warnings []string
 }
@@ -53,6 +76,11 @@ const (
 	FormatUv           Format = "uv.lock"
 	FormatGoMod        Format = "go.mod"
 	FormatCargo        Format = "Cargo.lock"
+	FormatGemfile      Format = "Gemfile.lock"
+	FormatComposer     Format = "composer.lock"
+	FormatNuGet        Format = "packages.lock.json"
+	FormatBun          Format = "bun.lock"
+	FormatGradle       Format = "gradle.lockfile"
 )
 
 type parser struct {
@@ -70,6 +98,11 @@ var parsers = map[Format]parser{
 	FormatUv:           {PyPI, parseUv},
 	FormatGoMod:        {Go, parseGoMod},
 	FormatCargo:        {CratesIO, parseCargo},
+	FormatGemfile:      {RubyGems, parseGemfile},
+	FormatComposer:     {Packagist, parseComposer},
+	FormatNuGet:        {NuGet, parseNuGet},
+	FormatBun:          {Npm, parseBun},
+	FormatGradle:       {Maven, parseGradle},
 }
 
 // Ecosystem returns the ecosystem a format belongs to.
@@ -119,6 +152,16 @@ func Detect(path string) (Format, bool) {
 		return FormatGoMod, true
 	case "Cargo.lock":
 		return FormatCargo, true
+	case "Gemfile.lock", "gems.locked":
+		return FormatGemfile, true
+	case "composer.lock":
+		return FormatComposer, true
+	case "packages.lock.json":
+		return FormatNuGet, true
+	case "bun.lock":
+		return FormatBun, true
+	case "gradle.lockfile", "buildscript-gradle.lockfile":
+		return FormatGradle, true
 	}
 	lower := strings.ToLower(base)
 	if strings.HasSuffix(lower, ".txt") {
@@ -138,7 +181,7 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	if !ok {
 		return nil, fmt.Errorf("unknown lockfile type %q", format)
 	}
-	lf := &Lockfile{Path: path, Format: format, Ecosystem: p.ecosystem}
+	lf := &Lockfile{Path: path, Format: format, Ecosystem: p.ecosystem, Tool: toolFor(format, data)}
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return lf, nil
 	}
@@ -146,9 +189,37 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	pkgs, unsafe := dropUnsafe(pkgs)
 	lf.Packages = dedupe(pkgs, p.ecosystem)
-	lf.Warnings = warnings
+	lf.Warnings = append(warnings, unsafe...)
 	return lf, nil
+}
+
+// dropUnsafe removes packages whose name or version holds control or
+// invisible formatting characters (such as bidirectional overrides). No
+// registry allows them, and printed in a terminal, a CI log or a pull
+// request comment they could hide text or inject commands.
+func dropUnsafe(pkgs []Package) ([]Package, []string) {
+	var warnings []string
+	kept := pkgs[:0]
+	for _, p := range pkgs {
+		if unsafeText(p.Name) || unsafeText(p.Version) {
+			warnings = append(warnings, fmt.Sprintf("skipped %s %s: the name or version holds control or invisible characters",
+				strconv.QuoteToASCII(p.Name), strconv.QuoteToASCII(p.Version)))
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept, warnings
+}
+
+func unsafeText(s string) bool {
+	for _, r := range s {
+		if r == utf8.RuneError || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
 }
 
 // dedupe merges duplicate name/version pairs and sorts the result.
@@ -161,6 +232,9 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 		k := key{p.Name, p.Version}
 		if i, ok := idx[k]; ok {
 			out[i].InstallScript = out[i].InstallScript || p.InstallScript
+			out[i].Transitive = out[i].Transitive && p.Transitive // one direct copy is enough
+			// Needed outside development if any occurrence is.
+			out[i].Dev = out[i].Dev && p.Dev
 			if out[i].License == "" {
 				out[i].License = p.License
 			}
@@ -182,6 +256,19 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 func lines(data []byte) []string {
 	s := strings.ReplaceAll(string(data), "\r\n", "\n")
 	return strings.Split(s, "\n")
+}
+
+// SameName reports whether two names denote the same package in an
+// ecosystem: PyPI names compare after PEP 503 normalization, and NuGet and
+// Packagist names ignore case.
+func SameName(eco Ecosystem, a, b string) bool {
+	switch eco {
+	case PyPI:
+		return normalizePyPI(a) == normalizePyPI(b)
+	case NuGet, Packagist:
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // normalizePyPI applies PEP 503 name normalization.

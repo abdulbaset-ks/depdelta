@@ -72,13 +72,25 @@
               "url": "https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc",
               "versions": [
                 "x"
-              ]
+              ],
+              "fix": "4.19.2",
+              "remedy": {
+                "version": "4.19.2",
+                "command": "npm install express@4.19.2"
+              }
             }
           ],
           "license": "MIT",
           "flags": [
             "vulnerable"
-          ]
+          ],
+          "remedy": {
+            "version": "4.19.2",
+            "command": "npm install express@4.19.2",
+            "fixes": [
+              "GHSA-rv95-896h-c2vc"
+            ]
+          }
         },
         {
           "name": "left-pad",
@@ -200,10 +212,26 @@
               "url": "https://osv.dev/vulnerability/GHSA-hrpp-h998-j3pp",
               "versions": [
                 "x"
-              ]
+              ],
+              "fix": "6.10.3",
+              "remedy": {
+                "version": "6.10.3",
+                "command": "npm update qs",
+                "hint": "if the packages that depend on it do not allow 6.10.3 yet, add an \"overrides\" entry for qs to package.json",
+                "transitive": true
+              }
             }
           ],
-          "license": "BSD-3-Clause"
+          "license": "BSD-3-Clause",
+          "remedy": {
+            "version": "6.10.3",
+            "command": "npm update qs",
+            "hint": "if the packages that depend on it do not allow 6.10.3 yet, add an \"overrides\" entry for qs to package.json",
+            "transitive": true,
+            "fixes": [
+              "GHSA-hrpp-h998-j3pp"
+            ]
+          }
         }
       ],
       "warnings": [
@@ -231,13 +259,22 @@
               "url": "https://osv.dev/vulnerability/GO-2025-0001",
               "versions": [
                 "x"
-              ]
+              ],
+              "remedy": {
+                "hint": "no fixed version yet"
+              }
             }
           ],
           "license": "BSD-3-Clause",
           "flags": [
             "vulnerable"
-          ]
+          ],
+          "remedy": {
+            "hint": "no fixed version yet",
+            "unfixed": [
+              "GO-2025-0001"
+            ]
+          }
         }
       ]
     }

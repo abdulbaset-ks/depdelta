@@ -36,11 +36,16 @@ func NewClient(baseURL string) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), HTTP: httpx.New(), Concurrency: 8}
 }
 
+// systems maps the ecosystems deps.dev knows to its system names. It has no
+// data for Packagist, so PHP packages are left out.
 var systems = map[lockfile.Ecosystem]string{
 	lockfile.Npm:      "npm",
 	lockfile.PyPI:     "pypi",
 	lockfile.Go:       "go",
 	lockfile.CratesIO: "cargo",
+	lockfile.RubyGems: "rubygems",
+	lockfile.NuGet:    "nuget",
+	lockfile.Maven:    "maven",
 }
 
 type versionResponse struct {
@@ -75,7 +80,7 @@ func (c *Client) Lookup(ctx context.Context, pkgs []lockfile.Package) (out map[s
 			if p.Ecosystem == lockfile.Go && !strings.HasPrefix(version, "v") {
 				version = "v" + version
 			}
-			u := c.BaseURL + "/v3/systems/" + system + "/packages/" + url.PathEscape(p.Name) + "/versions/" + url.PathEscape(version)
+			u := c.BaseURL + "/v3/systems/" + system + "/packages/" + packagePath(p) + "/versions/" + url.PathEscape(version)
 			var r versionResponse
 			err := c.HTTP.Do(ctx, "GET", u, nil, &r)
 			mu.Lock()
@@ -96,6 +101,19 @@ func (c *Client) Lookup(ctx context.Context, pkgs []lockfile.Package) (out map[s
 	}
 	wg.Wait()
 	return out, failed
+}
+
+// packagePath escapes a package name for the URL path. NuGet names are
+// case-insensitive and deps.dev lists them in lower case; the colon in Maven's "group:artifact" must be
+// escaped to stay part of one path segment.
+func packagePath(p lockfile.Package) string {
+	switch p.Ecosystem {
+	case lockfile.NuGet:
+		return url.PathEscape(strings.ToLower(p.Name))
+	case lockfile.Maven:
+		return strings.ReplaceAll(url.PathEscape(p.Name), ":", "%3A")
+	}
+	return url.PathEscape(p.Name)
 }
 
 // Key identifies a package version in Lookup results.

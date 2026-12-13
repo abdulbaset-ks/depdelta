@@ -149,20 +149,46 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 
 // ---- uv.lock ----
 
+type uvDep struct {
+	Name string `toml:"name"`
+}
+
 func parseUv(data []byte) ([]Package, []string, error) {
 	var lock struct {
 		Package []struct {
 			Name    string         `toml:"name"`
 			Version string         `toml:"version"`
 			Source  map[string]any `toml:"source"`
+			// The project's own entries list its direct dependencies.
+			Dependencies         []uvDep            `toml:"dependencies"`
+			OptionalDependencies map[string][]uvDep `toml:"optional-dependencies"`
+			DevDependencies      map[string][]uvDep `toml:"dev-dependencies"`
 		} `toml:"package"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
 		return nil, nil, fmt.Errorf("invalid uv.lock: %w", err)
 	}
 	var pkgs []Package
+	var direct map[string]bool
 	skipped := 0
 	for _, p := range lock.Package {
+		if hasAnyKey(p.Source, "virtual", "editable") {
+			if direct == nil {
+				direct = map[string]bool{}
+			}
+			groups := [][]uvDep{p.Dependencies}
+			for _, g := range p.OptionalDependencies {
+				groups = append(groups, g)
+			}
+			for _, g := range p.DevDependencies {
+				groups = append(groups, g)
+			}
+			for _, g := range groups {
+				for _, d := range g {
+					direct[normalizePyPI(d.Name)] = true
+				}
+			}
+		}
 		if _, ok := p.Source["registry"]; !ok || p.Version == "" {
 			if !hasAnyKey(p.Source, "virtual", "editable", "directory", "path") {
 				skipped++ // git or URL source; local projects are not counted
@@ -171,6 +197,7 @@ func parseUv(data []byte) ([]Package, []string, error) {
 		}
 		pkgs = append(pkgs, Package{Name: normalizePyPI(p.Name), Version: p.Version})
 	}
+	markTransitive(pkgs, direct)
 	var warnings []string
 	if skipped > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s installed from git or a URL", plural(skipped, "package")))

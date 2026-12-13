@@ -51,6 +51,11 @@ Summary: 6 changes in 1 file (3 added, 2 upgraded, 1 removed)
 | Python | `requirements*.txt` and `requirements/*.txt` (exact `==` pins), `Pipfile.lock`, `poetry.lock`, `uv.lock` |
 | Go | `go.mod` (with `replace` directives) |
 | Rust | `Cargo.lock` |
+| Ruby | `Gemfile.lock`, `gems.locked` |
+| PHP | `composer.lock` |
+| .NET | `packages.lock.json` (NuGet) |
+| Java | `gradle.lockfile`, `buildscript-gradle.lockfile` (Gradle) |
+| JavaScript | `bun.lock` (Bun's text lockfile; packages are npm packages) |
 
 ## Install
 
@@ -63,6 +68,17 @@ go install github.com/abdulbaset-ks/depdelta/cmd/depdelta@latest
 Or download a prebuilt binary for Linux, macOS or Windows from the
 [releases page](https://github.com/abdulbaset-ks/depdelta/releases), or build
 from a clone with `go build ./cmd/depdelta`.
+
+Each release has a `checksums.txt` with the SHA-256 of every archive. From
+v0.3.0, each archive and `checksums.txt` also has a signed build provenance
+attestation. To check a download:
+
+```sh
+sha256sum --ignore-missing -c checksums.txt
+gh attestation verify depdelta_<version>_linux_amd64.tar.gz --repo abdulbaset-ks/depdelta
+```
+
+See [docs/verify.md](docs/verify.md) for macOS, Windows and stricter checks.
 
 ## Usage
 
@@ -103,9 +119,11 @@ re-added.
 |---|---|---|
 | `--base REF` | `HEAD` | Revision to compare against. |
 | `--head REF` | work tree | Revision with the changes. |
-| `-f`, `--format` | `text` | `text`, `markdown` or `json`. |
+| `-f`, `--format` | `text` | `text`, `markdown`, `json` or `sarif`. |
 | `-o`, `--output FILE` | stdout | Write the report to a file. |
-| `--fail-on LIST` | `none` | Exit with status 1 on a severity and/or flags (see below). |
+| `--sarif FILE` | | Also write a SARIF report for GitHub Code Scanning. |
+| `--fail-on LIST` | `none` | Exit with status 1 on a severity and/or flags (see below). Overrides the config file. |
+| `--config FILE` | `.depdelta.yml` | Read the config from this file (default: `.depdelta.yml` in the repository root, if present). |
 | `--min-age AGE` | `7d` | Flag versions published more recently than this (`72h`, `14d`; `0` disables). |
 | `--offline` | | No network: list changes only. |
 | `--no-metadata` | | Skip license, age and deprecation checks (deps.dev). |
@@ -132,6 +150,8 @@ number of **flags**:
 - `new-publisher`: a different npm account published the new version.
 - `install-script`: a new or updated npm package runs a script at install time.
 - `recent`: a new version was published within `--min-age`.
+- `license-denied`: the license is not accepted by the `licenses` section of
+  the [config file](#repository-config).
 - `license-changed`, `deprecated`, `major`: as named.
 
 Vulnerabilities that were already present before the change never fail the
@@ -139,6 +159,63 @@ build: depdelta judges the change, not your whole dependency tree. Use a full
 scanner such as [osv-scanner](https://github.com/google/osv-scanner) for that.
 
 Exit codes: `0` passed, `1` the `--fail-on` policy was violated, `2` error.
+
+### Fixing vulnerabilities
+
+For each vulnerable package, the report gives one upgrade: the smallest
+version that removes the most of its vulnerabilities (introduced and already
+present), what it does not fix, and the command that applies it with the
+lockfile's own tool, for example:
+
+```text
+  + semver 7.5.1                         ISC
+      HIGH GHSA-c2qf-rxjj-qqgw semver vulnerable to Regular Expression Denial of Service (fixed in 7.5.2)
+      fix: upgrade to 7.5.2: npm install semver@7.5.2
+```
+
+Commands exist for npm, Yarn 1 and 2+, pnpm, Bun, pip, Pipenv, Poetry, uv,
+Go, Cargo, Bundler, Composer, `dotnet` and Gradle. For a transitive
+dependency the command updates it in place where the tool can, with a hint
+(such as an `overrides` entry) when the packages that depend on it do not
+allow the fix yet. When no fix exists the report says "no fixed version yet".
+
+### Repository config
+
+Put a `.depdelta.yml` (or `.depdelta.yaml`) in the repository root to keep the
+policy with the code. Flags on the command line override it, and
+`--config FILE` reads another file.
+
+```yaml
+fail-on: high
+fail-on-flags: [malicious-code, typosquat, license-denied]
+
+licenses:
+  allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause]
+  deny: [AGPL-3.0-only]
+
+ignore:
+  - id: GHSA-c2qf-rxjj-qqgw          # aliases such as the CVE id match too
+    reason: only used by build scripts, never on user input
+    expires: 2027-03-31
+  - package: esbuild
+    ecosystem: npm
+    version: 0.19.0
+    reason: its install script downloads the native binary; reviewed
+```
+
+- `licenses`: a new or updated package whose license is denied, or missing
+  from a non-empty `allow` list, is flagged `license-denied`. SPDX
+  expressions such as `MIT OR Apache-2.0` are understood.
+- `ignore`: every entry needs a `reason`. After its `expires` date an entry
+  stops applying and the report says so. Ignored findings are always listed,
+  with their reasons, in every report, so nothing is hidden silently.
+- `--fail-on` on the command line (or the Action's `fail-on` input) replaces
+  both `fail-on` and `fail-on-flags`.
+- Unknown keys are errors that name the key and line.
+
+The config is read from the checked-out code, so a pull request can change
+it. Protect it with a `CODEOWNERS` entry. Every key is described in
+[docs/config.md](docs/config.md).
 
 ## GitHub Action
 
@@ -169,16 +246,47 @@ job summary. If no lockfile changed, it stays quiet.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `fail-on` | `none` | Same as `--fail-on`. |
+| `fail-on` | | Same as `--fail-on`. Empty uses `.depdelta.yml`, or else never fails. |
 | `min-age` | `7d` | Same as `--min-age`. |
 | `paths` | all changed | Lockfiles to check, separated by spaces or new lines. |
 | `comment` | `true` | Comment on the pull request. |
 | `base` / `head` | PR base / checkout | Revisions to compare. On `push` the base is the previous commit. |
 | `args` | | Extra flags, e.g. `--no-metadata`. |
 | `github-token` | `github.token` | Token for the comment. |
+| `sarif` | | Also write a SARIF file (a path, or `true` for a temporary file) for Code Scanning. |
 
-Outputs: `failed` (`"true"` when the policy was violated) and `report` (path
-of the Markdown report).
+Outputs: `failed` (`"true"` when the policy was violated), `report` (path
+of the Markdown report) and `sarif` (path of the SARIF file, when asked for).
+
+### GitHub Code Scanning
+
+From v0.3.0, depdelta can write SARIF 2.1.0, so new vulnerabilities and
+supply-chain flags appear in the repository's Security tab:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write # to upload SARIF
+
+steps:
+  - uses: actions/checkout@v7
+  - id: depdelta
+    uses: abdulbaset-ks/depdelta@v0.3.0
+    with:
+      fail-on: high,malicious-code
+      sarif: "true"
+  - uses: github/codeql-action/upload-sarif@v4
+    if: ${{ !cancelled() && steps.depdelta.outputs.sarif != '' }}
+    with:
+      sarif_file: ${{ steps.depdelta.outputs.sarif }}
+      category: depdelta
+```
+
+On the command line, use `--format sarif` or add `--sarif FILE` to any
+report. Each advisory and each flag is a rule, with a severity from the CVSS
+score. Alerts point at the lockfile and keep the same fingerprint across
+pushes. See [docs/sarif.md](docs/sarif.md).
 
 Notes:
 
@@ -227,6 +335,10 @@ Only package names and versions are sent to these services, never your code.
   or `uv pip compile`.
 - Packages installed from git, URLs or local paths are skipped, with a note.
 - Install-script detection needs an npm v7+ `package-lock.json`.
+- Code inspection covers npm (including Bun), PyPI and crates.io. Ruby, PHP,
+  .NET and Java packages are checked for vulnerabilities and metadata only.
+- deps.dev has no data for Packagist, so PHP packages get no license or age
+  checks.
 - `go.mod` is the source for Go. The `go` and `toolchain` lines are not checked
   against standard library vulnerabilities.
 

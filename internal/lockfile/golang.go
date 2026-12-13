@@ -39,7 +39,7 @@ func parseGoMod(data []byte) ([]Package, []string, error) {
 			local++ // replaced by a local directory
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: path, Version: version})
+		pkgs = append(pkgs, Package{Name: path, Version: version, Transitive: r.Indirect})
 	}
 	var warnings []string
 	if local > 0 {

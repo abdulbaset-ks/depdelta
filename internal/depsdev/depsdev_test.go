@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,5 +48,42 @@ func TestLookup(t *testing.T) {
 	}
 	if _, ok := got[Key(unknown)]; ok {
 		t.Error("unknown package should be absent")
+	}
+}
+
+func TestLookupSystems(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.EscapedPath()] = true
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"licenses":["MIT"]}`))
+	}))
+	defer srv.Close()
+	pkgs := []lockfile.Package{
+		{Name: "rack", Version: "3.0.9", Ecosystem: lockfile.RubyGems},
+		{Name: "Newtonsoft.Json", Version: "13.0.3", Ecosystem: lockfile.NuGet},
+		{Name: "org.slf4j:slf4j-api", Version: "2.0.9", Ecosystem: lockfile.Maven},
+		// deps.dev has no Packagist data, so nothing is asked.
+		{Name: "guzzlehttp/guzzle", Version: "7.8.1", Ecosystem: lockfile.Packagist},
+	}
+	got, failed := NewClient(srv.URL).Lookup(context.Background(), pkgs)
+	if failed != 0 {
+		t.Errorf("failed = %d", failed)
+	}
+	want := map[string]bool{
+		"/v3/systems/rubygems/packages/rack/versions/3.0.9":               true,
+		"/v3/systems/nuget/packages/newtonsoft.json/versions/13.0.3":      true,
+		"/v3/systems/maven/packages/org.slf4j%3Aslf4j-api/versions/2.0.9": true,
+	}
+	if !reflect.DeepEqual(seen, want) {
+		t.Errorf("requests = %v, want %v", seen, want)
+	}
+	if len(got) != 3 {
+		t.Errorf("got %d results, want 3", len(got))
+	}
+	if _, ok := got[Key(pkgs[3])]; ok {
+		t.Error("Packagist package should be absent")
 	}
 }

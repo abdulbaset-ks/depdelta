@@ -123,12 +123,29 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 			fmt.Fprintf(b, "%s%sstill affected by %s already present before (use --verbose)%s\n", indent, p.dim, plural(len(c.Remaining), "known vulnerability"), p.reset)
 		}
 	}
+	writeTextRemedy(b, indent, c, p)
 	if len(c.Resolved) > 0 {
 		var ids []string
 		for _, v := range c.Resolved {
 			ids = append(ids, v.ID)
 		}
 		fmt.Fprintf(b, "%s%sresolves %s%s\n", indent, p.green, strings.Join(ids, ", "), p.reset)
+	}
+}
+
+// writeTextRemedy writes the one upgrade that fixes the most of a
+// package's vulnerabilities, and what it leaves.
+func writeTextRemedy(b *strings.Builder, indent string, c analyze.Change, p palette) {
+	note := packageRemedyNote(c)
+	if note == "" {
+		return
+	}
+	fmt.Fprintf(b, "%s%s%s%s\n", indent, p.cyan, note, p.reset)
+	if w := unfixedNote(c); w != "" {
+		fmt.Fprintf(b, "%s  %s%s%s\n", indent, p.dim, w, p.reset)
+	}
+	if h := c.Remedy.Hint; h != "" {
+		fmt.Fprintf(b, "%s  %s%s%s\n", indent, p.dim, h, p.reset)
 	}
 }
 
@@ -168,8 +185,14 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 	for _, n := range r.Notes {
 		fmt.Fprintf(b, "  %snote: %s%s\n", p.yellow, n, p.reset)
 	}
+	if s.Ignored > 0 {
+		fmt.Fprintf(b, "  ignored by config: %s\n", plural(s.Ignored, "finding"))
+		for _, i := range r.Ignored {
+			fmt.Fprintf(b, "    %s- %s: %s%s\n", p.dim, ignoredWhat(i), ignoredWhy(i), p.reset)
+		}
+	}
 	if len(d.Violations) > 0 {
-		fmt.Fprintf(b, "\n%sFAILED%s (--fail-on %s): %s\n", p.red+p.bold, p.reset, d.Policy, plural(len(d.Violations), "problem"))
+		fmt.Fprintf(b, "\n%sFAILED%s (%s): %s\n", p.red+p.bold, p.reset, PolicyLabel(d), plural(len(d.Violations), "problem"))
 		for _, v := range d.Violations {
 			fmt.Fprintf(b, "  - %s\n", v)
 		}

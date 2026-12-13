@@ -88,10 +88,11 @@ func renderMarkdown(d Data, rowLimit int) string {
 	}
 
 	if len(d.Violations) > 0 {
-		fmt.Fprintf(b, "❌ **Check failed** (`--fail-on %s`): %s\n\n", esc(d.Policy), plural(len(d.Violations), "problem"))
+		fmt.Fprintf(b, "❌ **Check failed** (`%s`): %s\n\n", PolicyLabel(d), plural(len(d.Violations), "problem"))
 	}
 
 	writeAttention(b, d, rowLimit)
+	writeFixes(b, d, rowLimit)
 
 	for _, f := range r.Files {
 		fmt.Fprintf(b, "#### %s (%s)\n\n", code(f.Path), f.Ecosystem)
@@ -123,6 +124,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 	for _, n := range r.Notes {
 		fmt.Fprintf(b, "> [!NOTE]\n> %s\n\n", esc(n))
 	}
+	writeIgnored(b, r, s, rowLimit)
 	sources := "vulnerability data from [OSV.dev](https://osv.dev)"
 	if !r.VulnsChecked {
 		sources = "offline mode"
@@ -206,6 +208,91 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 	b.WriteString("\n")
 }
 
+// writeIgnored lists what the repository config suppressed, so a reviewer
+// can see it and its reasons.
+func writeIgnored(b *strings.Builder, r *analyze.Result, s Summary, rowLimit int) {
+	if s.Ignored == 0 {
+		return
+	}
+	fmt.Fprintf(b, "> [!NOTE]\n> **Ignored by config:** %s.\n", plural(s.Ignored, "finding"))
+	for n, i := range r.Ignored {
+		if rowLimit >= 0 && n >= max(rowLimit, 20) {
+			fmt.Fprintf(b, "> - *…and %d more*\n", len(r.Ignored)-n)
+			break
+		}
+		fmt.Fprintf(b, "> - %s: %s\n", esc(ignoredWhat(i)), esc(ignoredWhy(i)))
+	}
+	b.WriteString("\n")
+}
+
+// writeFixes gives one upgrade per vulnerable package: the smallest
+// version that removes the most of its vulnerabilities, and the command.
+// Packages with introduced vulnerabilities come first, in the open; the
+// ones that only keep vulnerabilities already present sit in a closed
+// section, since they do not fail the check.
+func writeFixes(b *strings.Builder, d Data, rowLimit int) {
+	var now, before []string
+	for _, f := range d.Result.Files {
+		for _, c := range f.Changes {
+			r := c.Remedy
+			if r == nil || r.Version == "" {
+				continue
+			}
+			pkg := code(c.Name)
+			if len(d.Result.Files) > 1 {
+				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
+			}
+			target := "**" + esc(r.Version) + "**"
+			if n := len(r.Fixes) + len(r.Unfixed); n > 1 {
+				target += fmt.Sprintf(" (fixes %d of %d)", len(r.Fixes), n)
+			}
+			if r.Transitive {
+				target += "<br><sub>transitive dependency</sub>"
+			}
+			how := "—"
+			if r.Command != "" {
+				how = code(r.Command)
+			}
+			var notes []string
+			if w := unfixedNote(c); w != "" {
+				notes = append(notes, esc(w))
+			}
+			if r.Hint != "" {
+				notes = append(notes, esc(r.Hint))
+			}
+			if len(notes) > 0 {
+				how += "<br><sub>" + strings.Join(notes, " · ") + "</sub>"
+			}
+			row := fmt.Sprintf("| %s | %s | %s | %s |", pkg, esc(versions(c)), target, how)
+			if len(c.Introduced) > 0 {
+				now = append(now, row)
+			} else {
+				before = append(before, row)
+			}
+		}
+	}
+	table := func(rows []string) {
+		b.WriteString("| Package | Version | Upgrade to | Command |\n|---|---|---|---|\n")
+		for i, r := range rows {
+			if rowLimit >= 0 && i >= max(rowLimit, 20) {
+				fmt.Fprintf(b, "| *…and %d more* | | | |\n", len(rows)-i)
+				break
+			}
+			b.WriteString(r + "\n")
+		}
+	}
+	if len(now) > 0 {
+		b.WriteString("**How to fix**\n\n")
+		table(now)
+		b.WriteString("\n")
+	}
+	if len(before) > 0 {
+		fmt.Fprintf(b, "<details><summary>How to fix %s with vulnerabilities already present before this change</summary>\n\n", plural(len(before), "package"))
+		table(before)
+		b.WriteString("\n</details>\n\n")
+	}
+}
+
 func changeNotes(c analyze.Change) string {
 	var notes []string
 	if n := len(c.Introduced); n > 0 {
@@ -250,8 +337,11 @@ func esc(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	return b.String()
+	// Break URLs, which GitHub links automatically, with zero-width spaces.
+	return autolinks.Replace(b.String())
 }
+
+var autolinks = strings.NewReplacer("://", ":\u200b//", "www.", "www\u200b.", "WWW.", "WWW\u200b.", "Www.", "Www\u200b.")
 
 // code renders a name as inline code, which needs no escaping inside.
 func code(s string) string {
