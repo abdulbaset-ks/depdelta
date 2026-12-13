@@ -254,6 +254,22 @@ func command(t tool, name, ver, installed string, transitive, several bool) (cmd
 			pkg = name + "@" + installed
 		}
 		return "cargo update -p " + pkg + " --precise " + ver, ""
+	case lockfile.ToolBun:
+		if transitive {
+			return "bun update " + name, override(`an "overrides"`)
+		}
+		return "bun add " + name + "@" + ver, ""
+	case lockfile.ToolBundler:
+		return "bundle update --conservative " + name, fmt.Sprintf("if the Gemfile does not allow %s, change its requirement first", ver)
+	case lockfile.ToolComposer:
+		return "composer update " + name + " --with-dependencies", fmt.Sprintf("if composer.json does not allow %s, run composer require %s:^%s instead", ver, name, ver)
+	case lockfile.ToolNuGet:
+		if transitive {
+			return "dotnet add package " + name + " --version " + ver, "this adds a direct reference that lifts the transitive version; with central package management, set the version in Directory.Packages.props instead"
+		}
+		return "dotnet add package " + name + " --version " + ver, ""
+	case lockfile.ToolGradle:
+		return "./gradlew dependencies --write-locks", fmt.Sprintf("first change the version of %s to %s in the build file (or add a dependency constraint)", name, ver)
 	}
 	return "", ""
 }

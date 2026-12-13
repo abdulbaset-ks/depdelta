@@ -99,6 +99,13 @@ func TestCommand(t *testing.T) {
 		{lockfile.ToolPipenv, false, "jinja2", "3.1.5", "pipenv update jinja2", true},
 		{lockfile.ToolCargo, true, "time", "0.3.37", "cargo update -p time --precise 0.3.37", false},
 		{lockfile.ToolGo, true, "golang.org/x/net", "v0.33.0", "go get golang.org/x/net@v0.33.0", false},
+		{lockfile.ToolBun, false, "lodash", "4.17.21", "bun add lodash@4.17.21", false},
+		{lockfile.ToolBun, true, "qs", "6.10.3", "bun update qs", true},
+		{lockfile.ToolBundler, true, "rack", "3.0.9", "bundle update --conservative rack", true},
+		{lockfile.ToolComposer, false, "guzzlehttp/psr7", "2.4.5", "composer update guzzlehttp/psr7 --with-dependencies", true},
+		{lockfile.ToolNuGet, false, "Newtonsoft.Json", "13.0.1", "dotnet add package Newtonsoft.Json --version 13.0.1", false},
+		{lockfile.ToolNuGet, true, "System.Text.Json", "8.0.4", "dotnet add package System.Text.Json --version 8.0.4", true},
+		{lockfile.ToolGradle, false, "org.yaml:snakeyaml", "2.0", "./gradlew dependencies --write-locks", true},
 	}
 	for _, c := range cases {
 		t.Run(string(c.tool)+" "+c.name, func(t *testing.T) {

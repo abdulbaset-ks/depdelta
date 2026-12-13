@@ -15,6 +15,11 @@ const (
 	ToolUv        Tool = "uv"
 	ToolGo        Tool = "go"
 	ToolCargo     Tool = "cargo"
+	ToolBun       Tool = "bun"
+	ToolBundler   Tool = "bundler"
+	ToolComposer  Tool = "composer"
+	ToolNuGet     Tool = "dotnet"
+	ToolGradle    Tool = "gradle"
 )
 
 // toolFor returns the tool for a format. Yarn needs the file contents:
@@ -42,6 +47,16 @@ func toolFor(f Format, data []byte) Tool {
 		return ToolGo
 	case FormatCargo:
 		return ToolCargo
+	case FormatBun:
+		return ToolBun
+	case FormatGemfile:
+		return ToolBundler
+	case FormatComposer:
+		return ToolComposer
+	case FormatNuGet:
+		return ToolNuGet
+	case FormatGradle:
+		return ToolGradle
 	}
 	return ""
 }
