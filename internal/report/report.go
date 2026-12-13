@@ -281,9 +281,36 @@ func fixedNote(v analyze.Vuln) string {
 	case v.Fix != "":
 		return "fixed in " + v.Fix
 	case len(v.Fixed) == 0:
-		return "no fix available"
+		return "no fixed version yet"
+	case v.Remedy != nil:
+		// The fixes listed are for older versions than the one installed.
+		return "no newer fixed version yet (fixed only in " + strings.Join(v.Fixed, ", ") + ")"
 	}
 	return "fixed in " + strings.Join(v.Fixed, ", ")
+}
+
+// remedyNote says how to apply a fix, or "" when there is none to apply.
+func remedyNote(v analyze.Vuln) string {
+	r := v.Remedy
+	if r == nil || r.Version == "" {
+		return ""
+	}
+	s := "fix: upgrade to " + r.Version
+	if r.Transitive {
+		s += " (transitive dependency)"
+	}
+	if r.Command != "" {
+		s += ": " + r.Command
+	}
+	return s
+}
+
+// remedyHint is the remedy's extra advice, or "".
+func remedyHint(v analyze.Vuln) string {
+	if v.Remedy == nil || v.Remedy.Version == "" {
+		return ""
+	}
+	return v.Remedy.Hint
 }
 
 func vulnTitle(v analyze.Vuln) string {

@@ -32,7 +32,9 @@ var records = map[string]string{
 	"GHSA-both": `{"id":"GHSA-both","summary":"in both","database_specific":{"severity":"MODERATE"}}`,
 	"GHSA-new":  `{"id":"GHSA-new","summary":"new flaw","database_specific":{"severity":"HIGH"}}`,
 	"GHSA-kept": `{"id":"GHSA-kept","summary":"kept flaw"}`,
-	"GHSA-crit": `{"id":"GHSA-crit","summary":"critical flaw","database_specific":{"severity":"CRITICAL"}}`,
+	"GHSA-crit": `{"id":"GHSA-crit","summary":"critical flaw","database_specific":{"severity":"CRITICAL"},
+		"affected":[{"package":{"name":"fresh","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"2.0.0"},{"fixed":"2.1.0"}]},
+			{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.5"}]}]}]}`,
 }
 
 var metadata = map[string]string{
@@ -91,7 +93,7 @@ func npm(path string, pkgs ...lockfile.Package) *lockfile.Lockfile {
 	for i := range pkgs {
 		pkgs[i].Ecosystem = lockfile.Npm
 	}
-	return &lockfile.Lockfile{Path: path, Format: lockfile.FormatNpm, Ecosystem: lockfile.Npm, Packages: pkgs}
+	return &lockfile.Lockfile{Path: path, Format: lockfile.FormatNpm, Ecosystem: lockfile.Npm, Tool: lockfile.ToolNpm, Packages: pkgs}
 }
 
 func p(name, version string) lockfile.Package { return lockfile.Package{Name: name, Version: version} }
@@ -161,6 +163,16 @@ func TestRun(t *testing.T) {
 	fresh := got["fresh"]
 	if fresh.Kind != diff.Added || vulnIDs(fresh.Introduced)[0] != "GHSA-crit" || fresh.License != "Apache-2.0" {
 		t.Errorf("fresh = %+v", fresh)
+	}
+	want := &Remedy{Version: "1.0.5", Command: "npm install fresh@1.0.5"}
+	if r := fresh.Introduced[0].Remedy; !reflect.DeepEqual(r, want) {
+		t.Errorf("fresh remedy = %+v, want %+v", r, want)
+	}
+	if r := lib.Remaining[0].Remedy; r == nil || r.Version != "" || r.Hint != "no fixed version yet" {
+		t.Errorf("lib remaining remedy = %+v, want no fixed version", r)
+	}
+	if len(lib.Resolved) > 0 && lib.Resolved[0].Remedy != nil {
+		t.Errorf("resolved vulnerabilities need no remedy: %+v", lib.Resolved[0].Remedy)
 	}
 	if fresh.HasFlag(FlagRecent) || fresh.HasFlag(FlagLicenseChanged) {
 		t.Errorf("fresh flags = %v", fresh.Flags)

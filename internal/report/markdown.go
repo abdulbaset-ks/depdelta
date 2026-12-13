@@ -92,6 +92,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 	}
 
 	writeAttention(b, d, rowLimit)
+	writeRemainingFixes(b, d, rowLimit)
 
 	for _, f := range r.Files {
 		fmt.Fprintf(b, "#### %s (%s)\n\n", code(f.Path), f.Ecosystem)
@@ -153,6 +154,9 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 			for _, v := range c.Introduced {
 				sev := v.Severity.String()
 				finding := fmt.Sprintf("%s **%s** [%s](%s): %s · %s", severityIcon[sev], sev, esc(v.ID), v.URL, esc(vulnTitle(v)), esc(fixedNote(v)))
+				if fix := markdownRemedy(v); fix != "" {
+					finding += "<br>" + fix
+				}
 				rows = append(rows, row{pkg, esc(versions(c)), finding, 10 + int(v.Severity)})
 			}
 			for _, fl := range otherFlags(c) {
@@ -222,6 +226,63 @@ func writeIgnored(b *strings.Builder, r *analyze.Result, s Summary, rowLimit int
 		fmt.Fprintf(b, "> - %s: %s\n", esc(ignoredWhat(i)), esc(ignoredWhy(i)))
 	}
 	b.WriteString("\n")
+}
+
+// markdownRemedy says how to apply a fix, or "" when there is none.
+func markdownRemedy(v analyze.Vuln) string {
+	r := v.Remedy
+	if r == nil || r.Version == "" {
+		return ""
+	}
+	s := "Fix: upgrade to " + esc(r.Version)
+	if r.Transitive {
+		s += " \\(transitive dependency\\)"
+	}
+	if r.Command != "" {
+		s += " with " + code(r.Command)
+	}
+	if r.Hint != "" {
+		s += "<br><sub>" + esc(r.Hint) + "</sub>"
+	}
+	return s
+}
+
+// writeRemainingFixes lists vulnerabilities the change leaves in place,
+// with their fixes. They do not fail the check, so they sit in a closed
+// section below the findings that do.
+func writeRemainingFixes(b *strings.Builder, d Data, rowLimit int) {
+	var rows []string
+	for _, f := range d.Result.Files {
+		for _, c := range f.Changes {
+			pkg := code(c.Name)
+			if len(d.Result.Files) > 1 {
+				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
+			}
+			for _, v := range c.Remaining {
+				if v.Remedy == nil {
+					continue
+				}
+				fix := markdownRemedy(v)
+				if fix == "" {
+					fix = esc(fixedNote(v))
+				}
+				rows = append(rows, fmt.Sprintf("| %s | %s | %s **%s** [%s](%s) | %s |", pkg, esc(versions(c)), severityIcon[v.Severity.String()], v.Severity, esc(v.ID), v.URL, fix))
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "<details><summary>How to fix %s already present before this change</summary>\n\n", plural(len(rows), "vulnerability"))
+	b.WriteString("| Package | Version | Vulnerability | Fix |\n|---|---|---|---|\n")
+	for i, r := range rows {
+		if rowLimit >= 0 && i >= max(rowLimit, 20) {
+			fmt.Fprintf(b, "| *…and %d more* | | | |\n", len(rows)-i)
+			break
+		}
+		b.WriteString(r + "\n")
+	}
+	b.WriteString("\n</details>\n\n")
 }
 
 func changeNotes(c analyze.Change) string {

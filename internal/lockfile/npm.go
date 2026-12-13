@@ -26,6 +26,11 @@ type npmPkg struct {
 	License          json.RawMessage `json:"license"`
 	Link             bool            `json:"link"`
 	HasInstallScript bool            `json:"hasInstallScript"`
+	// Only the names of dependencies matter, to tell direct from transitive.
+	Dependencies         map[string]json.RawMessage `json:"dependencies"`
+	DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
+	OptionalDependencies map[string]json.RawMessage `json:"optionalDependencies"`
+	PeerDependencies     map[string]json.RawMessage `json:"peerDependencies"`
 }
 
 type npmDepV1 struct {
@@ -42,6 +47,7 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 	skipped := 0
 	if len(lock.Packages) > 0 {
 		// lockfileVersion 2 and 3: flat "packages" map keyed by install path.
+		direct := npmDirect(lock.Packages)
 		for key, p := range lock.Packages {
 			idx := strings.LastIndex(key, "node_modules/")
 			if key == "" || idx < 0 || p.Link {
@@ -55,11 +61,16 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 				skipped++
 				continue
 			}
+			// A direct dependency is installed right under the project or a
+			// workspace; a copy nested under another package is transitive.
+			installName := key[idx+len("node_modules/"):]
+			topLevel := strings.Count(key, "node_modules/") == 1
 			pkgs = append(pkgs, Package{
 				Name:          name,
 				Version:       p.Version,
 				License:       npmLicense(p.License),
 				InstallScript: p.HasInstallScript,
+				Transitive:    direct != nil && !(topLevel && direct[installName]),
 			})
 		}
 	} else {
@@ -90,6 +101,26 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 	return pkgs, warnings, nil
 }
 
+// npmDirect returns the names the project root and its workspaces depend on
+// directly, or nil when the lockfile has no root entry to read them from.
+func npmDirect(pkgs map[string]npmPkg) map[string]bool {
+	if _, ok := pkgs[""]; !ok {
+		return nil
+	}
+	direct := map[string]bool{}
+	for key, p := range pkgs {
+		if strings.Contains(key, "node_modules/") {
+			continue
+		}
+		for _, deps := range []map[string]json.RawMessage{p.Dependencies, p.DevDependencies, p.OptionalDependencies, p.PeerDependencies} {
+			for name := range deps {
+				direct[name] = true
+			}
+		}
+	}
+	return direct
+}
+
 func npmLicense(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
@@ -117,12 +148,20 @@ func looksLikeVersion(v string) bool {
 // ---- yarn.lock (classic v1 and berry v2+) ----
 
 func parseYarn(data []byte) ([]Package, []string, error) {
-	for _, l := range lines(data) {
-		if strings.HasPrefix(l, "__metadata:") {
-			return parseYarnBerry(data)
-		}
+	if isYarnBerry(data) {
+		return parseYarnBerry(data)
 	}
 	return parseYarnClassic(data)
+}
+
+// isYarnBerry reports whether a yarn.lock was written by Yarn 2 or newer.
+func isYarnBerry(data []byte) bool {
+	for _, l := range lines(data) {
+		if strings.HasPrefix(l, "__metadata:") {
+			return true
+		}
+	}
+	return false
 }
 
 // splitNpmSpec splits "name@range" (name may be scoped) into its parts.
@@ -191,6 +230,11 @@ func parseYarnClassic(data []byte) ([]Package, []string, error) {
 type yarnBerryEntry struct {
 	Version    string `yaml:"version"`
 	Resolution string `yaml:"resolution"`
+	// Workspace entries list the project's direct dependencies.
+	Dependencies         map[string]string `yaml:"dependencies"`
+	DevDependencies      map[string]string `yaml:"devDependencies"`
+	OptionalDependencies map[string]string `yaml:"optionalDependencies"`
+	PeerDependencies     map[string]string `yaml:"peerDependencies"`
 }
 
 func parseYarnBerry(data []byte) ([]Package, []string, error) {
@@ -199,6 +243,7 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		return nil, nil, fmt.Errorf("invalid yarn.lock: %w", err)
 	}
 	var pkgs []Package
+	var direct map[string]bool
 	skipped := 0
 	for key, node := range doc {
 		if key == "__metadata" {
@@ -210,7 +255,16 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		}
 		i := strings.Index(e.Resolution, "@npm:")
 		if i <= 0 {
-			if !strings.Contains(e.Resolution, "@workspace:") {
+			if strings.Contains(e.Resolution, "@workspace:") {
+				if direct == nil {
+					direct = map[string]bool{}
+				}
+				for _, deps := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
+					for name := range deps {
+						direct[name] = true
+					}
+				}
+			} else {
 				skipped++ // patch, git, file or link
 			}
 			continue
@@ -222,6 +276,7 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		}
 		pkgs = append(pkgs, Package{Name: name, Version: version})
 	}
+	markTransitive(pkgs, direct)
 	var warnings []string
 	if skipped > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s not resolved from the npm registry", plural(skipped, "entry")))
@@ -236,6 +291,46 @@ type pnpmLock struct {
 		Name    string `yaml:"name"`
 		Version string `yaml:"version"`
 	} `yaml:"packages"`
+	// Importers (v6+ workspaces, v9) or the top-level sections (v5 and v6
+	// single projects) list the project's direct dependencies.
+	Importers            map[string]map[string]yaml.Node `yaml:"importers"`
+	Dependencies         map[string]yaml.Node            `yaml:"dependencies"`
+	DevDependencies      map[string]yaml.Node            `yaml:"devDependencies"`
+	OptionalDependencies map[string]yaml.Node            `yaml:"optionalDependencies"`
+}
+
+var pnpmDepSections = []string{"dependencies", "devDependencies", "optionalDependencies"}
+
+// addDirect records the direct dependency names one pnpm document lists.
+// It returns the set, created on first use.
+func (l *pnpmLock) addDirect(direct map[string]bool) map[string]bool {
+	add := func(deps map[string]yaml.Node) {
+		if deps == nil {
+			return
+		}
+		if direct == nil {
+			direct = map[string]bool{}
+		}
+		for name := range deps {
+			direct[name] = true
+		}
+	}
+	add(l.Dependencies)
+	add(l.DevDependencies)
+	add(l.OptionalDependencies)
+	for _, imp := range l.Importers {
+		for _, section := range pnpmDepSections {
+			node, ok := imp[section]
+			if !ok {
+				continue
+			}
+			var deps map[string]yaml.Node
+			if node.Decode(&deps) == nil {
+				add(deps)
+			}
+		}
+	}
+	return direct
 }
 
 func parsePnpm(data []byte) ([]Package, []string, error) {
@@ -246,6 +341,7 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 		Version string `yaml:"version"`
 	}
 	all := map[string]entry{}
+	var direct map[string]bool
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var lock pnpmLock
@@ -259,6 +355,7 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 		for k, e := range lock.Packages {
 			all[k] = e
 		}
+		direct = lock.addDirect(direct)
 	}
 	keys := make([]string, 0, len(all))
 	for k := range all {
@@ -279,6 +376,7 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 		}
 		pkgs = append(pkgs, Package{Name: name, Version: version})
 	}
+	markTransitive(pkgs, direct)
 	var warnings []string
 	if skipped > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s not resolved from the npm registry", plural(skipped, "entry")))

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,10 +57,11 @@ func fakeOSV(t *testing.T, failFirst int32) (*httptest.Server, *int32) {
 	t.Helper()
 	records := map[string]string{
 		"GHSA-aaaa": `{"id":"GHSA-aaaa","aliases":["CVE-2021-1"],"summary":"Prototype pollution","database_specific":{"severity":"HIGH"},
-			"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"4.17.21"}]}]}]}`,
+			"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"4.17.21"}]}]},
+				{"package":{"name":"lodash-es","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"9.9.9"}]}]}]}`,
 		"PYSEC-x": `{"id":"PYSEC-x","aliases":["CVE-2021-1"],"details":"Same flaw, other database.\nMore text.",
 			"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
-			"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"4.17.22"}]}]}]}`,
+			"affected":[{"package":{"name":"lodash","ecosystem":"npm"},"ranges":[{"type":"GIT","events":[{"introduced":"0"},{"fixed":"0123abcd"}]},{"events":[{"introduced":"0"},{"fixed":"4.17.22"}]}]}]}`,
 		"GHSA-page2": `{"id":"GHSA-page2","summary":"Only on page two","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N"}],"affected":[]}`,
 		"GHSA-gone":  `{"id":"GHSA-gone","withdrawn":"2024-01-01T00:00:00Z","affected":[]}`,
 		"MAL-2024-1": `{"id":"MAL-2024-1","summary":"Malicious code in evil","affected":[]}`,
@@ -143,6 +145,19 @@ func TestQuery(t *testing.T) {
 	}
 	if strings.Join(m.Aliases, ",") != "CVE-2021-1,PYSEC-x" || strings.Join(m.Fixed, ",") != "4.17.21,4.17.22" {
 		t.Errorf("aliases/fixed = %v / %v", m.Aliases, m.Fixed)
+	}
+	// Ranges keep every record's events for this package only, for picking
+	// a fix, and stay out of JSON.
+	wantRanges := []Range{
+		{Type: "SEMVER", Events: []Event{{"introduced", "0"}, {"fixed", "4.17.21"}}},
+		{Type: "GIT", Events: []Event{{"introduced", "0"}, {"fixed", "0123abcd"}}},
+		{Events: []Event{{"introduced", "0"}, {"fixed", "4.17.22"}}},
+	}
+	if !reflect.DeepEqual(m.Ranges, wantRanges) {
+		t.Errorf("ranges = %+v, want %+v", m.Ranges, wantRanges)
+	}
+	if js, _ := json.Marshal(m); strings.Contains(string(js), "introduced") {
+		t.Errorf("ranges leaked into JSON: %s", js)
 	}
 	if lv[1].ID != "GHSA-page2" || lv[1].Severity != Low {
 		t.Errorf("page 2 vuln = %+v", lv[1])

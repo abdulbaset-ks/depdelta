@@ -67,23 +67,9 @@ type Vuln struct {
 	// Fix is the lowest fixed version above every affected version, when
 	// one is known: the smallest upgrade that removes the flaw.
 	Fix string `json:"fix,omitempty"`
-}
-
-// computeFix picks the smallest fixed version that is newer than all the
-// affected versions.
-func computeFix(v *Vuln) {
-	highest := ""
-	for _, ver := range v.Versions {
-		if highest == "" || diff.CompareVersions(ver, highest) > 0 {
-			highest = ver
-		}
-	}
-	v.Fix = ""
-	for _, f := range v.Fixed {
-		if diff.CompareVersions(f, highest) > 0 && (v.Fix == "" || diff.CompareVersions(f, v.Fix) < 0) {
-			v.Fix = f
-		}
-	}
+	// Remedy says how to apply the fix, for vulnerabilities that are
+	// present after the change (introduced or remaining).
+	Remedy *Remedy `json:"remedy,omitempty"`
 }
 
 // Change is one package change with its findings.
@@ -191,8 +177,10 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 	}
 	res := &Result{VulnsChecked: opts.OSV != nil, MetadataChecked: opts.DepsDev != nil, CodeInspected: opts.Registry != nil}
 	var all []work
+	var tools []tool
 	for i, in := range inputs {
 		after := in.After
+		tools = append(tools, tool{after.Tool, after.Path})
 		res.Files = append(res.Files, File{
 			Path:      after.Path,
 			Format:    after.Format,
@@ -260,6 +248,8 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To}
 		if vulns != nil {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
+			addRemedies(out.Introduced, c, tools[w.file])
+			addRemedies(out.Remaining, c, tools[w.file])
 		}
 		if c.Kind == diff.Added {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
