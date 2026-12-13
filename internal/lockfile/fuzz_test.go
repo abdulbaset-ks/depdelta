@@ -13,6 +13,8 @@ func FuzzParse(f *testing.F) {
 		"yarn-berry/new/yarn.lock", "pnpm-v5/pnpm-lock.yaml", "pnpm-v9/new/pnpm-lock.yaml",
 		"requirements/new/requirements.txt", "pipfile/new/Pipfile.lock", "poetry/new/poetry.lock",
 		"uv/new/uv.lock", "gomod/new/go.mod", "cargo/new/Cargo.lock",
+		"gemfile/new/Gemfile.lock", "composer/new/composer.lock", "nuget/new/packages.lock.json",
+		"bun/new/bun.lock", "gradle/new/gradle.lockfile",
 	}
 	formats := Formats()
 	for i, s := range seeds {

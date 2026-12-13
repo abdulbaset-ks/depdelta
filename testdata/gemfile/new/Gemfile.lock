@@ -1,0 +1,69 @@
+GIT
+  remote: https://github.com/example/internal-auth.git
+  revision: 4f1c2d9b7e8a6f5d3c2b1a0e9f8d7c6b5a4f3e2d
+  branch: main
+  specs:
+    internal-auth (0.4.0)
+      rack (>= 2.0)
+
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+      rails (>= 7.1)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    actionpack (7.1.3)
+      actionview (= 7.1.3)
+      activesupport (= 7.1.3)
+      rack (>= 2.2.4)
+    actionview (7.1.3)
+      activesupport (= 7.1.3)
+    activesupport (7.1.3)
+      concurrent-ruby (~> 1.0, >= 1.0.2)
+      i18n (>= 1.6, < 2)
+    concurrent-ruby (1.2.3)
+    crass (1.0.6)
+    i18n (1.14.1)
+      concurrent-ruby (~> 1.0)
+    loofah (2.22.0)
+      crass (~> 1.0.2)
+      nokogiri (>= 1.12.0)
+    mini_portile2 (2.8.5)
+    nokogiri (1.16.0)
+      mini_portile2 (~> 2.8.2)
+      racc (~> 1.4)
+    nokogiri (1.16.0-arm64-darwin)
+      racc (~> 1.4)
+    nokogiri (1.16.0-x86_64-linux)
+      racc (~> 1.4)
+    racc (1.7.3)
+    rack (3.0.9)
+    rails-html-sanitizer (1.6.0)
+      loofah (~> 2.21)
+      nokogiri (~> 1.14)
+    sqlite3 (1.7.0-x86_64-linux)
+
+PLATFORMS
+  arm64-darwin
+  ruby
+  x86_64-linux
+
+DEPENDENCIES
+  actionpack (~> 7.1)
+  billing!
+  internal-auth!
+  nokogiri
+  sqlite3 (~> 1.7)
+
+CHECKSUMS
+  actionpack (7.1.3) sha256=aa1d2e5f1c0f2f1f6f7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b
+  nokogiri (1.16.0-x86_64-linux) sha256=1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00
+
+RUBY VERSION
+   ruby 3.3.0p0
+
+BUNDLED WITH
+   2.5.4

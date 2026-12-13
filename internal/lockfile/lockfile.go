@@ -18,16 +18,27 @@ const (
 	CratesIO Ecosystem = "crates.io"
 )
 
+// Ecosystems with lockfile support but no code inspection.
+const (
+	RubyGems  Ecosystem = "RubyGems"
+	Packagist Ecosystem = "Packagist"
+	NuGet     Ecosystem = "NuGet"
+	Maven     Ecosystem = "Maven"
+)
+
 // Package is one resolved package version found in a lockfile.
 type Package struct {
 	Name      string
 	Version   string
 	Ecosystem Ecosystem
-	// License is set when the lockfile itself records it (npm v7+).
+	// License is set when the lockfile itself records it (npm v7+, Composer).
 	License string
 	// InstallScript is true when the lockfile records that the package runs
 	// install-time scripts (npm v7+ "hasInstallScript").
 	InstallScript bool
+	// Dev is true when the lockfile records the package as needed only for
+	// development (Composer "packages-dev").
+	Dev bool
 }
 
 // Lockfile is a parsed lockfile.
@@ -53,6 +64,11 @@ const (
 	FormatUv           Format = "uv.lock"
 	FormatGoMod        Format = "go.mod"
 	FormatCargo        Format = "Cargo.lock"
+	FormatGemfile      Format = "Gemfile.lock"
+	FormatComposer     Format = "composer.lock"
+	FormatNuGet        Format = "packages.lock.json"
+	FormatBun          Format = "bun.lock"
+	FormatGradle       Format = "gradle.lockfile"
 )
 
 type parser struct {
@@ -70,6 +86,11 @@ var parsers = map[Format]parser{
 	FormatUv:           {PyPI, parseUv},
 	FormatGoMod:        {Go, parseGoMod},
 	FormatCargo:        {CratesIO, parseCargo},
+	FormatGemfile:      {RubyGems, parseGemfile},
+	FormatComposer:     {Packagist, parseComposer},
+	FormatNuGet:        {NuGet, parseNuGet},
+	FormatBun:          {Npm, parseBun},
+	FormatGradle:       {Maven, parseGradle},
 }
 
 // Ecosystem returns the ecosystem a format belongs to.
@@ -119,6 +140,16 @@ func Detect(path string) (Format, bool) {
 		return FormatGoMod, true
 	case "Cargo.lock":
 		return FormatCargo, true
+	case "Gemfile.lock", "gems.locked":
+		return FormatGemfile, true
+	case "composer.lock":
+		return FormatComposer, true
+	case "packages.lock.json":
+		return FormatNuGet, true
+	case "bun.lock":
+		return FormatBun, true
+	case "gradle.lockfile", "buildscript-gradle.lockfile":
+		return FormatGradle, true
 	}
 	lower := strings.ToLower(base)
 	if strings.HasSuffix(lower, ".txt") {
@@ -161,6 +192,8 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 		k := key{p.Name, p.Version}
 		if i, ok := idx[k]; ok {
 			out[i].InstallScript = out[i].InstallScript || p.InstallScript
+			// Needed outside development if any occurrence is.
+			out[i].Dev = out[i].Dev && p.Dev
 			if out[i].License == "" {
 				out[i].License = p.License
 			}
