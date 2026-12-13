@@ -265,7 +265,7 @@
           "ruleIndex": 1,
           "level": "warning",
           "message": {
-            "text": "express 4.17.1 (added) introduces GHSA-rv95-896h-c2vc (moderate): Express.js Open Redirect in malformed URLs (fixed in 4.19.2)"
+            "text": "express 4.17.1 (added) introduces GHSA-rv95-896h-c2vc (moderate): Express.js Open Redirect in malformed URLs (fixed in 4.19.2); fix: upgrade to 4.19.2: npm install express@4.19.2"
           },
           "locations": [
             {

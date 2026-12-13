@@ -232,6 +232,12 @@ func (b *sarifBuilder) addVuln(f analyze.File, c analyze.Change, v analyze.Vuln)
 		Properties:           props,
 	})
 	msg := fmt.Sprintf("%s introduces %s (%s): %s (%s)", pkgLabel(c), v.ID, v.Severity, title, fixedNote(v))
+	if fix := remedyNote(v); fix != "" {
+		msg += "; " + fix
+		if hint := remedyHint(v); hint != "" {
+			msg += " (" + hint + ")"
+		}
+	}
 	b.result(i, level, msg, f, c)
 }
 
