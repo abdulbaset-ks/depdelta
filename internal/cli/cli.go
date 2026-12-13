@@ -1,0 +1,447 @@
+// Package cli implements the depdelta command.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/abdulbaset-ks/depdelta/internal/analyze"
+	"github.com/abdulbaset-ks/depdelta/internal/depsdev"
+	"github.com/abdulbaset-ks/depdelta/internal/gitutil"
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
+	"github.com/abdulbaset-ks/depdelta/internal/osv"
+	"github.com/abdulbaset-ks/depdelta/internal/report"
+	"github.com/abdulbaset-ks/depdelta/internal/version"
+)
+
+// Exit codes.
+const (
+	ExitOK     = 0
+	ExitFailed = 1 // the --fail-on policy was violated
+	ExitError  = 2 // bad usage or a runtime error
+)
+
+const usage = `depdelta shows what a dependency change brings in: new known
+vulnerabilities, license changes, install scripts and brand-new releases.
+
+Usage:
+  depdelta [flags]                    compare uncommitted lockfile changes with HEAD
+  depdelta [flags] --base REF [PATH]  compare lockfiles changed since REF (all, or PATH)
+  depdelta [flags] OLD NEW            compare two lockfiles; either may be REV:PATH
+
+Examples:
+  depdelta --base origin/main
+  depdelta --base main --fail-on high,install-script
+  depdelta old/package-lock.json package-lock.json --format markdown
+  depdelta HEAD~1:poetry.lock poetry.lock
+
+Supported: package-lock.json, npm-shrinkwrap.json, yarn.lock, pnpm-lock.yaml,
+requirements*.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod, Cargo.lock
+
+Flags:
+`
+
+type options struct {
+	base, head  string
+	format      string
+	output      string
+	failOn      string
+	minAge      string
+	lockType    string
+	color       string
+	offline     bool
+	noMetadata  bool
+	verbose     bool
+	showVersion bool
+	osvURL      string
+	depsdevURL  string
+}
+
+// Env is what Run needs from the outside world.
+type Env struct {
+	Stdout, Stderr io.Writer
+	// Dir is the working directory.
+	Dir string
+	// Getenv reads environment variables.
+	Getenv func(string) string
+	// IsTerminal reports whether Stdout is a terminal.
+	IsTerminal bool
+	Now        func() time.Time
+}
+
+// Run runs depdelta and returns the exit code.
+func Run(ctx context.Context, args []string, env Env) int {
+	if env.Getenv == nil {
+		env.Getenv = func(string) string { return "" }
+	}
+	if env.Now == nil {
+		env.Now = time.Now
+	}
+	var o options
+	fset := flag.NewFlagSet("depdelta", flag.ContinueOnError)
+	fset.SetOutput(env.Stderr)
+	fset.StringVar(&o.base, "base", "", "git revision to compare against (default HEAD when no files are given)")
+	fset.StringVar(&o.head, "head", "", "git revision with the changes (default: the working tree)")
+	fset.StringVar(&o.format, "format", "text", "output format: text, markdown or json")
+	fset.StringVar(&o.format, "f", "text", "shorthand for --format")
+	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
+	fset.StringVar(&o.output, "o", "", "shorthand for --output")
+	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (install-script, recent, license-changed,\ndeprecated, major), comma-separated")
+	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
+	fset.StringVar(&o.lockType, "type", "", "lockfile type when it cannot be told from the file name\n(e.g. requirements.txt for a file named deps.lock)")
+	fset.StringVar(&o.color, "color", "auto", "color text output: auto, always or never")
+	fset.BoolVar(&o.offline, "offline", false, "skip all network checks; only list the changes")
+	fset.BoolVar(&o.noMetadata, "no-metadata", false, "skip license, publish date and deprecation checks (deps.dev)")
+	fset.BoolVar(&o.verbose, "verbose", false, "also list vulnerabilities that were already present")
+	fset.BoolVar(&o.showVersion, "version", false, "print the version and exit")
+	fset.StringVar(&o.osvURL, "osv-url", osv.DefaultURL, "OSV API base URL")
+	fset.StringVar(&o.depsdevURL, "depsdev-url", depsdev.DefaultURL, "deps.dev API base URL")
+	fset.Usage = func() {
+		fmt.Fprint(env.Stderr, usage)
+		fset.PrintDefaults()
+	}
+
+	positional, err := parseInterspersed(fset, args)
+	if errors.Is(err, flag.ErrHelp) {
+		return ExitOK
+	}
+	if err != nil {
+		return ExitError
+	}
+	if o.showVersion {
+		fmt.Fprintln(env.Stdout, "depdelta", version.Version)
+		return ExitOK
+	}
+	code, err := run(ctx, o, positional, env)
+	if err != nil {
+		fmt.Fprintln(env.Stderr, "depdelta:", err)
+		return ExitError
+	}
+	return code
+}
+
+// parseInterspersed allows flags after positional arguments.
+func parseInterspersed(fset *flag.FlagSet, args []string) ([]string, error) {
+	var positional []string
+	for {
+		if err := fset.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fset.Args()
+		if len(rest) == 0 {
+			return positional, nil
+		}
+		if rest[0] == "--" || (len(args) > 0 && len(rest) < len(args) && args[len(args)-len(rest)-1] == "--") {
+			if rest[0] == "--" {
+				rest = rest[1:]
+			}
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, rest[0])
+		args = rest[1:]
+	}
+}
+
+func run(ctx context.Context, o options, args []string, env Env) (int, error) {
+	switch o.format {
+	case "text", "markdown", "md", "json":
+	default:
+		return 0, fmt.Errorf("unknown --format %q (use text, markdown or json)", o.format)
+	}
+	switch o.color {
+	case "auto", "always", "never":
+	default:
+		return 0, fmt.Errorf("unknown --color %q (use auto, always or never)", o.color)
+	}
+	policy, err := analyze.ParsePolicy(o.failOn)
+	if err != nil {
+		return 0, err
+	}
+	minAge, err := parseAge(o.minAge)
+	if err != nil {
+		return 0, err
+	}
+	var forced lockfile.Format
+	if o.lockType != "" {
+		if forced, err = lockfile.ParseFormat(o.lockType); err != nil {
+			return 0, err
+		}
+	}
+	if o.offline && policy.VulnGate {
+		return 0, errors.New("--fail-on with a severity needs vulnerability checks; remove --offline")
+	}
+
+	inputs, err := loadInputs(ctx, o, args, forced, env)
+	if err != nil {
+		return 0, err
+	}
+
+	opts := analyze.Options{MinAge: minAge, Now: env.Now}
+	if !o.offline {
+		opts.OSV = osv.NewClient(o.osvURL)
+		if !o.noMetadata {
+			opts.DepsDev = depsdev.NewClient(o.depsdevURL)
+		}
+	}
+	res, err := analyze.Run(ctx, inputs, opts)
+	if err != nil {
+		return 0, err
+	}
+	violations := res.Violations(policy)
+
+	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now()}
+	var out io.Writer = env.Stdout
+	var file *os.File
+	if o.output != "" && o.output != "-" {
+		path := o.output
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(env.Dir, path)
+		}
+		if file, err = os.Create(path); err != nil {
+			return 0, err
+		}
+		defer file.Close()
+		out = file
+	}
+	switch o.format {
+	case "json":
+		err = report.JSON(out, data)
+	case "markdown", "md":
+		err = report.Markdown(out, data)
+	default:
+		color := o.color == "always" || (o.color == "auto" && file == nil && env.IsTerminal &&
+			env.Getenv("NO_COLOR") == "" && env.Getenv("TERM") != "dumb")
+		err = report.Text(out, data, report.TextOptions{Color: color, Verbose: o.verbose})
+	}
+	if err != nil {
+		return 0, err
+	}
+	if file != nil {
+		if err := file.Close(); err != nil {
+			return 0, err
+		}
+	}
+	if len(violations) > 0 {
+		if file != nil || o.format != "text" {
+			// The report went elsewhere or is not for people; say why we fail.
+			fmt.Fprintf(env.Stderr, "depdelta: --fail-on %s: %d problem(s)\n", o.failOn, len(violations))
+			for _, v := range violations {
+				fmt.Fprintln(env.Stderr, "  -", v)
+			}
+		}
+		return ExitFailed, nil
+	}
+	return ExitOK, nil
+}
+
+// parseAge reads durations like "7d", "36h" or "0".
+func parseAge(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.ParseFloat(days, 64)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid --min-age %q", s)
+		}
+		return time.Duration(n * float64(24*time.Hour)), nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("invalid --min-age %q (examples: 7d, 72h, 0)", s)
+	}
+	return d, nil
+}
+
+func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env) ([]analyze.Input, error) {
+	if len(args) == 2 && o.base == "" && o.head == "" {
+		return loadPair(ctx, args[0], args[1], forced, env)
+	}
+	if len(args) > 2 || (len(args) == 2 && o.base == "") {
+		return nil, errors.New("give either OLD NEW, or --base REF with optional paths (see --help)")
+	}
+	if o.head != "" && o.base == "" {
+		return nil, errors.New("--head needs --base")
+	}
+	repo, err := gitutil.Open(ctx, env.Dir)
+	if err != nil {
+		return nil, err
+	}
+	base := o.base
+	if base == "" {
+		base = "HEAD"
+	}
+	baseCommit, err := repo.Resolve(ctx, base)
+	if err != nil {
+		return nil, err
+	}
+	headCommit := ""
+	if o.head != "" {
+		if headCommit, err = repo.Resolve(ctx, o.head); err != nil {
+			return nil, err
+		}
+	}
+	// Compare against the merge base, like "git diff base...head", so changes
+	// made on the base branch since are not reported in reverse.
+	other := headCommit
+	if other == "" {
+		other = "HEAD"
+	}
+	if mb, err := repo.MergeBase(ctx, baseCommit, other); err == nil {
+		baseCommit = mb
+	}
+
+	var paths []string
+	if len(args) > 0 {
+		for _, a := range args {
+			p := a
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(env.Dir, p)
+			}
+			rel, err := repo.Rel(p)
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, rel)
+		}
+	} else {
+		changed, err := repo.Changed(ctx, baseCommit, headCommit)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range changed {
+			if _, ok := lockfile.Detect(p); ok && !ignoredPath(p) {
+				paths = append(paths, p)
+			}
+		}
+		sort.Strings(paths)
+	}
+
+	var inputs []analyze.Input
+	for _, p := range paths {
+		format := forced
+		if format == "" {
+			var ok bool
+			if format, ok = lockfile.Detect(p); !ok {
+				return nil, fmt.Errorf("%s: unknown lockfile type; use --type", p)
+			}
+		}
+		oldData, _, err := repo.Show(ctx, baseCommit, p)
+		if err != nil {
+			return nil, err
+		}
+		var newData []byte
+		if headCommit != "" {
+			if newData, _, err = repo.Show(ctx, headCommit, p); err != nil {
+				return nil, err
+			}
+		} else {
+			newData, err = os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(p)))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+		in, err := parsePair(p, format, oldData, newData)
+		if err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, in)
+	}
+	return inputs, nil
+}
+
+// ignoredPath skips lockfiles inside dependency folders and test fixtures
+// of vendored code, which are not the project's own dependencies.
+func ignoredPath(p string) bool {
+	for _, part := range strings.Split(p, "/") {
+		if part == "node_modules" || part == "vendor" || part == ".venv" {
+			return true
+		}
+	}
+	return false
+}
+
+func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format, env Env) ([]analyze.Input, error) {
+	var repo *gitutil.Repo
+	read := func(arg string) ([]byte, string, error) {
+		p := arg
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(env.Dir, p)
+		}
+		data, err := os.ReadFile(p)
+		if err == nil {
+			return data, arg, nil
+		}
+		rev, path, isRev := strings.Cut(arg, ":")
+		if !errors.Is(err, fs.ErrNotExist) || !isRev || rev == "" || len(rev) == 1 {
+			return nil, "", err
+		}
+		// REV:PATH, with PATH relative to the current directory.
+		if repo == nil {
+			if repo, err = gitutil.Open(ctx, env.Dir); err != nil {
+				return nil, "", fmt.Errorf("%s: no such file, and %v", arg, err)
+			}
+		}
+		commit, err := repo.Resolve(ctx, rev)
+		if err != nil {
+			return nil, "", err
+		}
+		rel, err := repo.Rel(filepath.Join(env.Dir, path))
+		if err != nil {
+			return nil, "", err
+		}
+		data, ok, err := repo.Show(ctx, commit, rel)
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			return nil, "", fmt.Errorf("%s does not exist in %s", rel, rev)
+		}
+		return data, path, nil
+	}
+	oldData, _, err := read(oldArg)
+	if err != nil {
+		return nil, err
+	}
+	newData, name, err := read(newArg)
+	if err != nil {
+		return nil, err
+	}
+	format := forced
+	if format == "" {
+		var ok bool
+		if format, ok = lockfile.Detect(name); !ok {
+			if format, ok = lockfile.Detect(oldArg); !ok {
+				return nil, fmt.Errorf("cannot tell the lockfile type of %s; use --type", newArg)
+			}
+		}
+	}
+	in, err := parsePair(name, format, oldData, newData)
+	if err != nil {
+		return nil, err
+	}
+	return []analyze.Input{in}, nil
+}
+
+func parsePair(path string, format lockfile.Format, oldData, newData []byte) (analyze.Input, error) {
+	before, err := lockfile.Parse(path, format, oldData)
+	if err != nil {
+		return analyze.Input{}, fmt.Errorf("old version of %w", err)
+	}
+	after, err := lockfile.Parse(path, format, newData)
+	if err != nil {
+		return analyze.Input{}, err
+	}
+	return analyze.Input{Before: before, After: after}, nil
+}

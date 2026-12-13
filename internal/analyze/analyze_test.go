@@ -230,3 +230,28 @@ func TestNormLicense(t *testing.T) {
 		t.Error("different licenses compared equal")
 	}
 }
+
+func TestComputeFix(t *testing.T) {
+	v := Vuln{Vuln: osv.Vuln{Fixed: []string{"6.10.3", "6.2.4", "6.7.3", "6.9.7"}}, Versions: []string{"6.7.0"}}
+	computeFix(&v)
+	if v.Fix != "6.7.3" {
+		t.Errorf("fix = %q, want 6.7.3", v.Fix)
+	}
+	v = Vuln{Vuln: osv.Vuln{Fixed: []string{"1.0.0"}}, Versions: []string{"2.0.0"}}
+	computeFix(&v)
+	if v.Fix != "" {
+		t.Errorf("fix = %q, want none", v.Fix)
+	}
+}
+
+func TestMajorBumpGo(t *testing.T) {
+	for _, c := range []struct {
+		from, to string
+		want     bool
+	}{{"v0.17.0", "v0.33.0", false}, {"v0.9.0", "v1.0.0", true}, {"v1.9.0", "v1.10.0", false}, {"v2.0.0+incompatible", "v3.0.0+incompatible", true}} {
+		ch := diff.Change{Ecosystem: lockfile.Go, Kind: diff.Upgraded, From: []string{c.from}, To: []string{c.to}}
+		if got := majorBump(ch); got != c.want {
+			t.Errorf("majorBump(%s → %s) = %v, want %v", c.from, c.to, got, c.want)
+		}
+	}
+}

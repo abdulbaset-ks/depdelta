@@ -6,7 +6,7 @@
 - [x] deps.dev client (license, publishedAt, deprecated)
 - [x] analyze (introduced / resolved / remaining vulns, flags)
 - [x] reports: text, markdown, json
-- [ ] CLI + git integration (--base/--head autodiscovery)
+- [x] CLI + git integration (--base/--head autodiscovery)
 - [ ] GitHub Action (action.yml) + example workflow
 - [ ] CI (test on linux/mac/windows, lint), release workflow
 - [ ] README, LICENSE, CONTRIBUTING, SECURITY
