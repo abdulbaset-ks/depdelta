@@ -224,7 +224,7 @@ func (b *sarifBuilder) addVuln(f analyze.File, c analyze.Change, v analyze.Vuln)
 	i := b.rule(sarifRule{
 		ID:                   v.ID,
 		Name:                 "Vulnerability",
-		ShortDescription:     sarifText{v.ID + ": " + title},
+		ShortDescription:     sarifText{inspect.Sanitize(v.ID + ": " + title)},
 		FullDescription:      sarifText{title},
 		HelpURI:              v.URL,
 		Help:                 sarifText{inspect.Sanitize(help)},
@@ -262,9 +262,13 @@ func (b *sarifBuilder) addFlag(f analyze.File, c analyze.Change, fl analyze.Flag
 // the alert points at line 1 and the message names the package.
 func (b *sarifBuilder) result(rule int, level, msg string, f analyze.File, c analyze.Change) {
 	id := b.rules[rule].ID
-	props := map[string]any{"package": c.Name, "ecosystem": string(f.Ecosystem), "change": string(c.Kind)}
+	props := map[string]any{"package": inspect.Sanitize(c.Name), "ecosystem": string(f.Ecosystem), "change": string(c.Kind)}
 	if len(c.To) > 0 {
-		props["versions"] = c.To
+		vs := make([]string, len(c.To))
+		for i, v := range c.To {
+			vs[i] = inspect.Sanitize(v)
+		}
+		props["versions"] = vs
 	}
 	b.results = append(b.results, sarifResult{
 		RuleID:    id,

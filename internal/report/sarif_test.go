@@ -71,7 +71,7 @@ func TestSARIFUntrustedText(t *testing.T) {
 	d := Data{Now: now, Result: &analyze.Result{Files: []analyze.File{{
 		Path: `sub\package-lock.json`, Ecosystem: lockfile.Npm,
 		Changes: []analyze.Change{{Name: "evil\u202epkg", Kind: diff.Added, To: []string{"1.0.0"},
-			Introduced: []analyze.Vuln{{Vuln: osv.Vuln{ID: "GHSA-x", Summary: "bad\x1b[31m thing", Severity: osv.Critical, Score: 9.81}, Versions: []string{"1.0.0"}}},
+			Introduced: []analyze.Vuln{{Vuln: osv.Vuln{ID: "GHSA-x", Summary: "bad\x1b[31m thing", Aliases: []string{"CVE-\u202e1"}, Severity: osv.Critical, Score: 9.81}, Versions: []string{"1.0.0"}}},
 			Flags:      []analyze.Flag{analyze.FlagVulnerable, analyze.FlagInstallScript}}},
 	}}}}
 	var buf bytes.Buffer
@@ -91,6 +91,11 @@ func TestSARIFUntrustedText(t *testing.T) {
 		if strings.ContainsAny(r.Message.Text, "\u202e\x1b") {
 			t.Errorf("message keeps unsafe characters: %q", r.Message.Text)
 		}
+	}
+	// Nothing else in the file, such as rule text or result properties,
+	// may carry them either (JSON escapes them as \u202e and \u001b).
+	if out := buf.String(); strings.Contains(out, `\u202e`) || strings.Contains(out, `\u001b`) || strings.ContainsAny(out, "\u202e\x1b") {
+		t.Errorf("SARIF keeps unsafe characters:\n%s", out)
 	}
 	if !strings.Contains(buf.String(), `"security-severity": "9.8"`) || !strings.Contains(buf.String(), `"uri": "sub/package-lock.json"`) {
 		t.Errorf("score or URI not as expected:\n%s", buf.String())
