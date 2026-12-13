@@ -51,11 +51,14 @@ const (
 	// FlagNewPublisher: the new version was published by a different
 	// account than the previous one.
 	FlagNewPublisher Flag = "new-publisher"
+	// FlagLicenseDenied: the package's license is not accepted by the
+	// licenses section of the repository config.
+	FlagLicenseDenied Flag = "license-denied"
 )
 
 // AllFlags lists every flag, in display order.
 var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagInstallScript,
-	FlagRecent, FlagNewPublisher, FlagLicenseChanged, FlagDeprecated, FlagMajor}
+	FlagRecent, FlagNewPublisher, FlagLicenseDenied, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
 type Vuln struct {
@@ -148,6 +151,8 @@ type Result struct {
 	CodeInspected   bool `json:"code_inspected"`
 	// Notes are problems that limited the analysis.
 	Notes []string `json:"notes,omitempty"`
+	// Ignored lists findings suppressed by the repository config.
+	Ignored []Ignored `json:"ignored,omitempty"`
 }
 
 // Input is one lockfile before and after a change.

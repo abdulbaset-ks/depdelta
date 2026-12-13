@@ -15,9 +15,9 @@ inputs:
     required: false
     default: ""
   fail-on:
-    description: Fail the step on a vulnerability severity (any, low, moderate, high, critical) and/or flags (install-script, recent, license-changed, deprecated, major), comma-separated. "none" never fails.
+    description: Fail the step on a vulnerability severity (any, low, moderate, high, critical) and/or flags (malicious-code, typosquat, install-script, license-denied, ...), comma-separated. "none" never fails. Overrides fail-on and fail-on-flags in .depdelta.yml; empty uses the file.
     required: false
-    default: none
+    default: ""
   min-age:
     description: Flag package versions published more recently than this (for example 7d or 72h; 0 disables).
     required: false

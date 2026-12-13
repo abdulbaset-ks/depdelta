@@ -1,0 +1,153 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// configDir holds a pnpm change that brings in lodash 4.17.21, which the
+// fake OSV server says has GHSA-test (high); deps.dev says every package is MIT.
+func configDir(t *testing.T, cfg string) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "old", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/old/pnpm-lock.yaml"))
+	write(t, filepath.Join(dir, "new", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/new/pnpm-lock.yaml"))
+	if cfg != "" {
+		write(t, filepath.Join(dir, ".depdelta.yml"), []byte(cfg))
+	}
+	return dir
+}
+
+func TestConfigFile(t *testing.T) {
+	// runCLI's clock says 2026-12-13.
+	cases := []struct {
+		name   string
+		config string
+		args   []string
+		code   int
+		want   []string
+		reject []string
+	}{
+		{name: "no config passes", code: ExitOK},
+		{name: "fail-on from the file", config: "fail-on: high\n", code: ExitFailed,
+			want: []string{"FAILED (--fail-on high)", "lodash 4.17.21 introduces GHSA-test"}},
+		{name: "the --fail-on flag wins", config: "fail-on: high\n", args: []string{"--fail-on", "none"}, code: ExitOK,
+			reject: []string{"FAILED"}},
+		{name: "flag replaces fail-on-flags too", config: "fail-on: low\nfail-on-flags: [major]\n", args: []string{"--fail-on", "critical"}, code: ExitOK},
+		{name: "flag replaces a flag that is present", config: "fail-on-flags: [license-denied]\nlicenses:\n  deny: [MIT]\n",
+			args: []string{"--fail-on", "critical"}, code: ExitOK,
+			want: []string{"license MIT is not allowed by the repository config"}, reject: []string{"FAILED"}},
+		{name: "ignored vulnerability", code: ExitOK,
+			config: "fail-on: high\nignore:\n  - id: GHSA-test\n    reason: not reachable from our code\n    expires: 2026-12-13\n",
+			want:   []string{"ignored by config: 1 finding", "lodash 4.17.21: GHSA-test: not reachable from our code (until 2026-12-13)", "vulnerabilities: none introduced"},
+			reject: []string{"HIGH GHSA-test"}},
+		{name: "ignored package", code: ExitOK,
+			config: "fail-on: high\nignore:\n  - package: lodash\n    ecosystem: npm\n    reason: patched in our fork\n",
+			want:   []string{"ignored by config: 1 finding", "patched in our fork"}},
+		{name: "expired ignore entry", code: ExitFailed,
+			config: "fail-on: high\nignore:\n  - id: GHSA-test\n    reason: waiting for a fix\n    expires: 2026-12-12\n",
+			want:   []string{".depdelta.yml:3: ignore entry for GHSA-test expired on 2026-12-12 and no longer applies", "HIGH GHSA-test", "FAILED"},
+			reject: []string{"ignored by config"}},
+		{name: "denied license", code: ExitFailed,
+			config: "fail-on-flags: [license-denied]\nlicenses:\n  deny: [MIT]\n",
+			want:   []string{"license MIT is not allowed by the repository config", "FAILED (--fail-on license-denied)"}},
+		{name: "license outside the allow list is reported", code: ExitOK,
+			config: "licenses:\n  allow: [Apache-2.0]\n",
+			want:   []string{"flags: 5 license-denied"}},
+		{name: "allowed license", code: ExitOK,
+			config: "fail-on-flags: [license-denied]\nlicenses:\n  allow: [MIT]\n",
+			reject: []string{"license-denied"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := configDir(t, c.config)
+			args := append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--no-inspect"}, fakeAPIs(t)...)
+			r := runCLI(t, dir, append(args, c.args...)...)
+			if r.code != c.code {
+				t.Fatalf("exit %d, want %d\n%s%s", r.code, c.code, r.stdout, r.stderr)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(r.stdout, w) {
+					t.Errorf("missing %q in:\n%s", w, r.stdout)
+				}
+			}
+			for _, bad := range c.reject {
+				if strings.Contains(r.stdout, bad) {
+					t.Errorf("unexpected %q in:\n%s", bad, r.stdout)
+				}
+			}
+		})
+	}
+}
+
+func TestConfigReportsAndPaths(t *testing.T) {
+	dir := configDir(t, "")
+	write(t, filepath.Join(dir, "conf", "strict.yml"), []byte("fail-on: high\nignore:\n  - id: GHSA-test\n    reason: accepted risk\n"))
+	args := append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--no-inspect", "--config", "conf/strict.yml", "--format", "json"}, fakeAPIs(t)...)
+	r := runCLI(t, dir, args...)
+	if r.code != ExitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	var out struct {
+		Summary struct {
+			Ignored int `json:"ignored_findings"`
+		} `json:"summary"`
+		Ignored []struct {
+			Package string   `json:"package"`
+			Vulns   []string `json:"vulns"`
+			Reason  string   `json:"reason"`
+		} `json:"ignored"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Summary.Ignored != 1 || len(out.Ignored) != 1 || out.Ignored[0].Package != "lodash" || out.Ignored[0].Reason != "accepted risk" {
+		t.Errorf("json = %+v", out)
+	}
+
+	r = runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--no-inspect", "--config", "conf/strict.yml", "-f", "markdown"}, fakeAPIs(t)...)...)
+	if r.code != ExitOK || !strings.Contains(r.stdout, "**Ignored by config:** 1 finding.") || !strings.Contains(r.stdout, "accepted risk") {
+		t.Errorf("markdown: exit %d\n%s", r.code, r.stdout)
+	}
+}
+
+func TestConfigFromRepositoryRoot(t *testing.T) {
+	dir := newRepo(t)
+	write(t, filepath.Join(dir, ".depdelta.yaml"), []byte("fail-on: high\n"))
+	// From a subdirectory, the file at the root still applies, and the
+	// offline run cannot meet its severity gate.
+	r := runCLI(t, filepath.Join(dir, "web"), "--base", "main", "--offline")
+	if r.code != ExitError || !strings.Contains(r.stderr, "fail-on in ../.depdelta.yaml (override with --fail-on): a severity needs vulnerability checks") {
+		t.Errorf("exit %d: %s", r.code, r.stderr)
+	}
+	if r := runCLI(t, filepath.Join(dir, "web"), "--base", "main", "--offline", "--fail-on", "none"); r.code != ExitOK {
+		t.Errorf("--fail-on none should override: exit %d: %s", r.code, r.stderr)
+	}
+}
+
+func TestConfigErrors(t *testing.T) {
+	cases := []struct{ config, args, want string }{
+		{"fail-on: high\nfailon-flags: [typosquat]\n", "", `.depdelta.yml:2: unknown key "failon-flags" in the top level`},
+		{"ignore:\n  - id: GHSA-test\n", "", ".depdelta.yml:2: the ignore entry for GHSA-test needs a reason"},
+		{"", "--config missing.yml", "missing.yml"},
+	}
+	for _, c := range cases {
+		dir := configDir(t, c.config)
+		args := append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--offline"}, strings.Fields(c.args)...)
+		r := runCLI(t, dir, args...)
+		if r.code != ExitError || !strings.Contains(r.stderr, c.want) {
+			t.Errorf("%q %s: exit %d, stderr %q; want %q", c.config, c.args, r.code, r.stderr, c.want)
+		}
+	}
+	// Both spellings at once is ambiguous.
+	dir := configDir(t, "fail-on: low\n")
+	if err := os.WriteFile(filepath.Join(dir, ".depdelta.yaml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := runCLI(t, dir, "old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--offline"); r.code != ExitError || !strings.Contains(r.stderr, "keep one") {
+		t.Errorf("both files: exit %d, %s", r.code, r.stderr)
+	}
+}

@@ -1,0 +1,187 @@
+# Repository config: `.depdelta.yml`
+
+A config file keeps a project's depdelta policy in the repository, next to
+the code it protects, so every run (on a laptop, in CI, in the GitHub Action)
+applies the same rules.
+
+depdelta reads `.depdelta.yml` (or `.depdelta.yaml`) from the root of the git
+repository, or from the current directory when it is not run inside one.
+`--config FILE` reads another file instead. Having both `.depdelta.yml` and
+`.depdelta.yaml` is an error, so one is never ignored by accident.
+
+## Example
+
+```yaml
+# .depdelta.yml
+fail-on: high
+fail-on-flags: [malicious-code, typosquat, license-denied]
+
+licenses:
+  allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD]
+  deny: [AGPL-3.0-only, AGPL-3.0-or-later]
+
+ignore:
+  - id: GHSA-c2qf-rxjj-qqgw
+    reason: semver is only used by our build scripts, never on user input
+    expires: 2027-03-31
+  - package: esbuild
+    ecosystem: npm
+    reason: its install script downloads the matching native binary; reviewed
+```
+
+Every key is optional. An empty file is valid and changes nothing.
+
+## Keys
+
+### `fail-on`
+
+The lowest severity of a vulnerability *introduced* by the change that makes
+depdelta exit with status 1: `any`, `low`, `moderate`, `high` or `critical`,
+or `none` (the default). These are the severities of the `--fail-on` flag;
+vulnerabilities whose severity is unknown also fail, as with the flag.
+
+```yaml
+fail-on: high
+```
+
+### `fail-on-flags`
+
+A list of flags that make the run fail when any changed package carries one.
+The names are the flags of `--fail-on`: `malicious-code`, `suspicious-code`,
+`typosquat`, `provenance-lost`, `new-publisher`, `install-script`, `recent`,
+`license-denied`, `license-changed`, `deprecated` and `major`.
+
+```yaml
+fail-on-flags: [malicious-code, typosquat, provenance-lost]
+```
+
+`license-denied` needs a `licenses` section, since without one nothing is
+ever denied.
+
+### `licenses`
+
+SPDX license ids the project accepts (`allow`) or refuses (`deny`). Every new
+or updated package whose license is not accepted gets the flag
+`license-denied`, which is shown in the report and fails the run when listed
+in `fail-on-flags`.
+
+```yaml
+licenses:
+  allow: [MIT, Apache-2.0, BSD-3-Clause]
+  deny: [GPL-3.0-only]
+```
+
+- With an `allow` list, only those licenses are accepted. Without one, every
+  license that is not denied is accepted.
+- `deny` wins over `allow`.
+- Ids are compared without regard to case.
+- License expressions are understood: `MIT OR GPL-3.0-only` is accepted when
+  either choice is, `MIT AND GPL-3.0-only` only when both are, and an
+  exception (`GPL-2.0-only WITH Classpath-exception-2.0`) is judged by its
+  base license.
+- Text that is not an SPDX expression, such as `SEE LICENSE IN LICENSE.md`,
+  is judged as a whole, so it fails an `allow` list.
+- The license is the one depdelta already shows: from the lockfile when it
+  records one (npm v7+), otherwise from [deps.dev](https://deps.dev).
+  Packages whose license is unknown are not flagged, which includes every
+  package except npm lockfile entries when running with `--offline` or
+  `--no-metadata`.
+- Removed packages are never flagged.
+
+### `ignore`
+
+Findings the project has reviewed and accepts. Each entry suppresses either a
+vulnerability or the findings of a package, and must say why.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `id` | `id` or `package` | A vulnerability id. Aliases count too: `CVE-2024-1234` also ignores the `GHSA-` record for the same flaw. |
+| `package` | `id` or `package` | A package name. With `id`, the vulnerability is ignored only in this package; without, every finding of the package is (vulnerabilities and every flag, including `malicious-code`, `install-script` and `license-denied`). |
+| `version` | no | Only this version of `package` (the version the change brings in). |
+| `ecosystem` | no | Only in this ecosystem: `npm`, `PyPI`, `Go` or `crates.io`. |
+| `reason` | yes | Why it is safe to ignore. Shown in every report. |
+| `expires` | no | The last day the entry applies, as `YYYY-MM-DD` (UTC). |
+
+```yaml
+ignore:
+  # A vulnerability, wherever it appears, until the end of March 2027.
+  - id: GHSA-c2qf-rxjj-qqgw
+    reason: only used by build scripts, never on user input
+    expires: 2027-03-31
+
+  # A vulnerability in one package only.
+  - id: CVE-2024-4068
+    package: braces
+    reason: patterns come from our own config, not from users
+
+  # Every finding of one package version.
+  - package: esbuild
+    version: 0.19.0
+    ecosystem: npm
+    reason: install script downloads its native binary; reviewed
+```
+
+Ignoring is never silent. Each report ends with a short note that counts the
+ignored findings and lists every package, finding and reason:
+
+```text
+  ignored by config: 2 findings
+    - semver 7.5.1: GHSA-c2qf-rxjj-qqgw: only used by build scripts, never on user input (until 2027-03-31)
+    - esbuild 0.19.0: install-script: install script downloads its native binary; reviewed
+```
+
+The JSON report has the same list under `ignored`, and the count as
+`summary.ignored_findings`.
+
+When an entry's `expires` date has passed, it stops applying, so the finding
+is reported (and can fail the run) again, and the report shows a note such as:
+
+```text
+  note: .depdelta.yml:9: ignore entry for GHSA-c2qf-rxjj-qqgw expired on 2027-03-31 and no longer applies (reason was: ...)
+```
+
+An entry with a `package` but no `id` or `version` also hides findings in
+every future version of that package, including `malicious-code` if a later
+release is compromised. Prefer adding `version`, `expires`, or both.
+
+Ignore entries only hide findings; the package change itself is still listed.
+Vulnerabilities that were already present before the change never fail a
+run, so they need no entry.
+
+## Command-line flags win
+
+A flag given on the command line overrides the file. `--fail-on` replaces
+both `fail-on` and `fail-on-flags`:
+
+```sh
+depdelta --base main                 # policy from .depdelta.yml
+depdelta --base main --fail-on none  # never fail, whatever the file says
+depdelta --base main --fail-on critical,malicious-code
+```
+
+`licenses` and `ignore` have no flags and always apply when the file is read.
+
+In the GitHub Action, leave the `fail-on` input empty to use the file; set it
+to override the file.
+
+## Errors
+
+A config that cannot be fully understood (including a second YAML document
+after `---`) stops depdelta with exit status 2,
+instead of silently checking less than intended. The message names the file
+and line:
+
+```text
+depdelta: .depdelta.yml:2: unknown key "fail-on-flag" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)
+depdelta: .depdelta.yml:7: the ignore entry for GHSA-c2qf-rxjj-qqgw needs a reason, so others know why it is safe
+depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-01-31
+```
+
+## Reviewing changes to the config
+
+The config is read from the working tree, which in a pull request is the
+pull request's own version. A pull request can therefore change the policy
+it is checked against, for example by adding an ignore entry for its own
+package. The ignored note in the report makes this visible; treat changes to
+`.depdelta.yml` like changes to CI configuration, for example with a
+`CODEOWNERS` entry.

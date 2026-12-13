@@ -52,7 +52,9 @@ for rev in "$base" "${INPUT_HEAD:-}"; do
   fi
 done
 
-args=(--base "$base" --format markdown --fail-on "${INPUT_FAIL_ON:-none}" --min-age "${INPUT_MIN_AGE:-7d}")
+args=(--base "$base" --format markdown --min-age "${INPUT_MIN_AGE:-7d}")
+# Without the input, fail-on comes from .depdelta.yml (or is none).
+[[ -n "${INPUT_FAIL_ON:-}" ]] && args+=(--fail-on "$INPUT_FAIL_ON")
 [[ -n "${INPUT_HEAD:-}" ]] && args+=(--head "$INPUT_HEAD")
 # shellcheck disable=SC2206 # word splitting of extra args is intended
 [[ -n "${INPUT_ARGS:-}" ]] && args+=(${INPUT_ARGS})

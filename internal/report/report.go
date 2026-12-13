@@ -26,6 +26,8 @@ type Summary struct {
 	Remaining       int            `json:"remaining_vulns"`
 	Flagged         int            `json:"flagged_changes"`
 	ByFlag          map[string]int `json:"by_flag"`
+	// Ignored counts findings suppressed by the repository config.
+	Ignored int `json:"ignored_findings,omitempty"`
 }
 
 // Summarize counts a result.
@@ -48,6 +50,9 @@ func Summarize(r *analyze.Result) Summary {
 				s.ByFlag[string(fl)]++
 			}
 		}
+	}
+	for _, i := range r.Ignored {
+		s.Ignored += i.Count()
 	}
 	return s
 }
@@ -182,6 +187,8 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 			return "published " + age(now, *c.PublishedAt)
 		}
 		return "published very recently"
+	case analyze.FlagLicenseDenied:
+		return fmt.Sprintf("license %s is not allowed by the repository config", c.License)
 	case analyze.FlagLicenseChanged:
 		return fmt.Sprintf("license changed: %s → %s", c.PreviousLicense, c.License)
 	case analyze.FlagDeprecated:
@@ -244,6 +251,29 @@ func otherFlags(c analyze.Change) []analyze.Flag {
 		}
 	}
 	return out
+}
+
+// ignoredWhat says what an ignore entry suppressed: "lodash 4.17.21:
+// GHSA-xxxx, install-script".
+func ignoredWhat(i analyze.Ignored) string {
+	what := append([]string{}, i.Vulns...)
+	for _, f := range i.Flags {
+		what = append(what, string(f))
+	}
+	pkg := i.Package
+	if len(i.Versions) > 0 {
+		pkg += " " + strings.Join(i.Versions, ", ")
+	}
+	return pkg + ": " + strings.Join(what, ", ")
+}
+
+// ignoredWhy is the reason given for an ignore entry, and its end date.
+func ignoredWhy(i analyze.Ignored) string {
+	why := inspect.Sanitize(i.Reason)
+	if i.Expires != "" {
+		why += " (until " + i.Expires + ")"
+	}
+	return why
 }
 
 func fixedNote(v analyze.Vuln) string {
