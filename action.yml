@@ -30,6 +30,10 @@ inputs:
     description: Post the report as a pull request comment and keep it up to date ("true" or "false").
     required: false
     default: "true"
+  sarif:
+    description: Also write a SARIF report for GitHub Code Scanning to this path ("true" picks a file in the runner's temp folder). Upload it with github/codeql-action/upload-sarif; see docs/sarif.md. Empty writes none.
+    required: false
+    default: ""
   args:
     description: Extra command line arguments for depdelta, such as --no-metadata or --no-inspect.
     required: false
@@ -46,6 +50,9 @@ outputs:
   report:
     description: Path of the Markdown report.
     value: ${{ steps.run.outputs.report }}
+  sarif:
+    description: Path of the SARIF report, when the sarif input is set.
+    value: ${{ steps.run.outputs.sarif }}
 
 runs:
   using: composite
@@ -61,6 +68,7 @@ runs:
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_ARGS: ${{ inputs.args }}
+        INPUT_SARIF: ${{ inputs.sarif }}
         GH_TOKEN: ${{ inputs.github-token }}
         EVENT_NAME: ${{ github.event_name }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

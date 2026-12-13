@@ -57,6 +57,7 @@ type options struct {
 	base, head  string
 	format      string
 	output      string
+	sarif       string
 	failOn      string
 	minAge      string
 	lockType    string
@@ -98,10 +99,11 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.SetOutput(env.Stderr)
 	fset.StringVar(&o.base, "base", "", "git revision to compare against (default HEAD when no files are given)")
 	fset.StringVar(&o.head, "head", "", "git revision with the changes (default: the working tree)")
-	fset.StringVar(&o.format, "format", "text", "output format: text, markdown or json")
+	fset.StringVar(&o.format, "format", "text", "output format: text, markdown, json or sarif")
 	fset.StringVar(&o.format, "f", "text", "shorthand for --format")
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
+	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
 	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-changed,\ndeprecated, major), comma-separated")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
 	fset.StringVar(&o.lockType, "type", "", "lockfile type when it cannot be told from the file name\n(e.g. requirements.txt for a file named deps.lock)")
@@ -164,9 +166,9 @@ func parseInterspersed(fset *flag.FlagSet, args []string) ([]string, error) {
 
 func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	switch o.format {
-	case "text", "markdown", "md", "json":
+	case "text", "markdown", "md", "json", "sarif":
 	default:
-		return 0, fmt.Errorf("unknown --format %q (use text, markdown or json)", o.format)
+		return 0, fmt.Errorf("unknown --format %q (use text, markdown, json or sarif)", o.format)
 	}
 	switch o.color {
 	case "auto", "always", "never":
@@ -244,6 +246,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		err = report.JSON(out, data)
 	case "markdown", "md":
 		err = report.Markdown(out, data)
+	case "sarif":
+		err = report.SARIF(out, data)
 	default:
 		color := o.color == "always" || (o.color == "auto" && file == nil && env.IsTerminal &&
 			env.Getenv("NO_COLOR") == "" && env.Getenv("TERM") != "dumb")
@@ -254,6 +258,11 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	}
 	if file != nil {
 		if err := file.Close(); err != nil {
+			return 0, err
+		}
+	}
+	if o.sarif != "" {
+		if err := writeSARIF(o.sarif, env.Dir, data); err != nil {
 			return 0, err
 		}
 	}
@@ -268,6 +277,23 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		return ExitFailed, nil
 	}
 	return ExitOK, nil
+}
+
+// writeSARIF writes the extra SARIF report asked for with --sarif, so one
+// run can make both a readable report and a Code Scanning upload.
+func writeSARIF(path, dir string, data report.Data) error {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := report.SARIF(f, data); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // parseAge reads durations like "7d", "36h" or "0".

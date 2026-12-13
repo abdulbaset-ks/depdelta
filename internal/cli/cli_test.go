@@ -230,6 +230,63 @@ func TestFilePairWithAPIs(t *testing.T) {
 	}
 }
 
+func TestSARIF(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "old", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/old/pnpm-lock.yaml"))
+	write(t, filepath.Join(dir, "new", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/new/pnpm-lock.yaml"))
+	api := fakeAPIs(t)
+	type sarif struct {
+		Version string
+		Runs    []struct {
+			Results []struct {
+				RuleID    string
+				Level     string
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string }
+					}
+				}
+			}
+		}
+	}
+	check := func(name string, data []byte) {
+		t.Helper()
+		var log sarif
+		if err := json.Unmarshal(data, &log); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, data)
+		}
+		if log.Version != "2.1.0" || len(log.Runs) != 1 || len(log.Runs[0].Results) != 1 {
+			t.Fatalf("%s: unexpected SARIF:\n%s", name, data)
+		}
+		res := log.Runs[0].Results[0]
+		if res.RuleID != "GHSA-test" || res.Level != "error" || res.Locations[0].PhysicalLocation.ArtifactLocation.URI != "new/pnpm-lock.yaml" {
+			t.Errorf("%s: unexpected result %+v", name, res)
+		}
+	}
+
+	r := runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--format", "sarif"}, api...)...)
+	if r.code != ExitOK {
+		t.Fatalf("exit %d: %s", r.code, r.stderr)
+	}
+	check("stdout", []byte(r.stdout))
+
+	// --sarif writes a second report next to the main one, even when the
+	// policy fails, so the action can upload it.
+	r = runCLI(t, dir, append([]string{"old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "-f", "markdown", "-o", "report.md",
+		"--sarif", "out.sarif", "--fail-on", "high"}, api...)...)
+	if r.code != ExitFailed {
+		t.Fatalf("expected exit 1, got %d: %s", r.code, r.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "out.sarif"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("out.sarif", data)
+	if md, err := os.ReadFile(filepath.Join(dir, "report.md")); err != nil || !strings.HasPrefix(string(md), "<!-- depdelta -->") {
+		t.Errorf("report.md: %v\n%s", err, md)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "a.txt"), []byte("x"))
