@@ -3,6 +3,7 @@ package inspect
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Level is how alarming a package version looks.
@@ -31,17 +32,52 @@ type Verdict struct {
 
 type facts struct {
 	any, install map[Rule]bool
+	byFile       map[string]map[Rule]bool
 }
 
 func collect(findings []Finding) facts {
-	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}}
+	f := facts{any: map[Rule]bool{}, install: map[Rule]bool{}, byFile: map[string]map[Rule]bool{}}
 	for _, x := range findings {
 		f.any[x.Rule] = true
 		if x.InstallTime {
 			f.install[x.Rule] = true
 		}
+		file := x.File
+		if i := strings.Index(file, " ("); i >= 0 {
+			file = file[:i] // "package.json (postinstall)"
+		}
+		if f.byFile[file] == nil {
+			f.byFile[file] = map[Rule]bool{}
+		}
+		f.byFile[file][x.Rule] = true
 	}
 	return f
+}
+
+// same reports a file that triggers one rule of each group. Behaviors are
+// far more telling together in one file than spread over a large package.
+func (f facts) same(groups ...[]Rule) bool {
+	for _, rules := range f.byFile {
+		ok := true
+		for _, g := range groups {
+			hit := false
+			for _, r := range g {
+				hit = hit || rules[r]
+			}
+			ok = ok && hit
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func rs(rules ...Rule) []Rule { return rules }
+
+// isEntryPoint reports a file that runs as soon as the package is imported.
+func isEntryPoint(file string) bool {
+	return file == "index.js" || strings.Count(file, "/") <= 1 && strings.HasSuffix(file, "/__init__.py")
 }
 
 func (f facts) has(rules ...Rule) bool {
@@ -75,40 +111,69 @@ type rule struct {
 
 var verdictRules = []rule{
 	{Malicious, "sends data to a service commonly used to receive stolen data", func(f facts) bool {
-		return f.has(RuleExfil) && f.has(RuleEnvHarvest, RuleSystemInfo, RuleSecretFiles, RuleNetwork, RuleExec)
+		return f.same(rs(RuleExfil), rs(RuleEnvHarvest, RuleSystemInfo, RuleSecretFiles, RuleNetwork, RuleExec))
 	}},
 	{Malicious, "downloads and runs a program during installation", func(f facts) bool {
 		return f.hookDoes(RuleDownloadExec)
 	}},
-	{Malicious, "collects system or environment details at install time and has network access", func(f facts) bool {
-		return f.hook() && f.hookDoes(RuleSystemInfo, RuleEnvHarvest) && f.has(RuleNetwork, RuleExfil, RuleIPURL)
+	{Malicious, "collects system or environment details at install time and sends them out", func(f facts) bool {
+		return f.hook() && f.hookDoes(RuleSystemInfo, RuleEnvHarvest, RuleSecretFiles) && f.hookDoes(RuleNetwork, RuleExfil, RuleIPURL)
 	}},
 	{Malicious, "decodes a hidden payload and runs it", func(f facts) bool {
-		return f.has(RuleDecodeExec) && (f.has(RuleNetwork, RuleExec, RuleEncoded, RuleObfuscated) || f.hook())
+		return f.same(rs(RuleDecodeExec), rs(RuleNetwork, RuleExec, RuleEncoded, RuleObfuscated)) || f.hookDoes(RuleDecodeExec)
 	}},
-	{Malicious, "reads credentials or wallets and has network access at install time", func(f facts) bool {
-		return f.has(RuleSecretFiles) && f.has(RuleNetwork) && f.hook()
+	{Malicious, "reads credentials or wallets and sends them out", func(f facts) bool {
+		return f.same(rs(RuleSecretFiles), rs(RuleNetwork, RuleExfil, RuleIPURL), rs(RuleEnvHarvest, RuleExfil, RuleEncoded, RuleObfuscated))
 	}},
-	{Malicious, "collects all environment variables and has network access", func(f facts) bool {
-		return f.has(RuleEnvHarvest) && f.has(RuleNetwork, RuleIPURL, RuleExfil) && f.has(RuleSystemInfo, RuleSecretFiles, RuleExec)
+	{Malicious, "collects all environment variables and sends them out", func(f facts) bool {
+		return f.same(rs(RuleEnvHarvest), rs(RuleNetwork, RuleIPURL, RuleExfil), rs(RuleSystemInfo, RuleSecretFiles))
 	}},
-	{Suspicious, "runs a command at install time that uses the network or other programs", func(f facts) bool {
-		return f.hook() && f.hookDoes(RuleNetwork, RuleExec, RuleIPURL, RuleDynamicCode)
+	{Malicious, "runs obfuscated or encoded code at install time", func(f facts) bool {
+		return f.hookDoes(RuleObfuscated) || f.hookDoes(RuleDecodeExec) ||
+			(f.hookDoes(RuleExec, RuleDynamicCode) && f.hookDoes(RuleDecode) && f.hook())
+	}},
+	{Malicious, "hides code off-screen after a long run of spaces", func(f facts) bool {
+		return f.same(rs(RuleHidden), rs(RuleDynamicCode, RuleExec, RuleNetwork, RuleObfuscated, RuleDecode, RuleEnvHarvest)) || f.hookDoes(RuleHidden)
+	}},
+	{Malicious, "starts a Windows program malware uses to run payloads during installation", func(f facts) bool {
+		return f.hookDoes(RuleLOLBin) && f.hook()
+	}},
+	{Malicious, "starts a hidden background process during installation", func(f facts) bool {
+		return f.hookDoes(RuleBackground) && f.hook()
+	}},
+	{Malicious, "sends user or machine details when installed or imported", func(f facts) bool {
+		for file, rules := range f.byFile {
+			if (rules[RuleSystemInfo] || rules[RuleEnvHarvest]) && (rules[RuleNetwork] || rules[RuleIPURL] || rules[RuleExfil]) &&
+				(f.install[RuleSystemInfo] || f.install[RuleEnvHarvest] || isEntryPoint(file)) {
+				return true
+			}
+		}
+		return false
+	}},
+	{Malicious, "uses a placeholder version and runs code at install time", func(f facts) bool {
+		return f.has(RuleOddVersion) && f.hook() && f.hookDoes(RuleNetwork, RuleExec, RuleSystemInfo, RuleEnvHarvest, RuleIPURL, RuleExfil, RuleDecode)
+	}},
+	{Suspicious, "uses a placeholder version like 99.9.9, a dependency-confusion trick", func(f facts) bool { return f.has(RuleOddVersion) }},
+	{Suspicious, "runs code at install time that uses the network or other programs", func(f facts) bool {
+		return f.hook() && f.hookDoes(RuleNetwork, RuleIPURL, RuleDynamicCode, RuleObfuscated, RuleEncoded, RuleSystemInfo, RuleEnvHarvest, RuleSecretFiles)
 	}},
 	{Suspicious, "contains machine-obfuscated code", func(f facts) bool { return f.has(RuleObfuscated) }},
+	{Suspicious, "hides code off-screen after a long run of spaces", func(f facts) bool { return f.has(RuleHidden) }},
+	{Suspicious, "starts a Windows program malware uses to run payloads", func(f facts) bool { return f.same(rs(RuleLOLBin), rs(RuleExec)) }},
+	{Suspicious, "ships a program and runs code at install time", func(f facts) bool { return f.has(RuleBinary) && f.hook() }},
 	{Suspicious, "decodes and runs a string at runtime", func(f facts) bool { return f.has(RuleDecodeExec) }},
 	{Suspicious, "arranges to run again later (cron, startup items, SSH keys)", func(f facts) bool { return f.has(RulePersistence) }},
 	{Suspicious, "contacts a service commonly used to receive stolen data", func(f facts) bool { return f.has(RuleExfil) }},
 	{Suspicious, "reads credential files and has network access", func(f facts) bool {
-		return f.has(RuleSecretFiles) && f.has(RuleNetwork, RuleIPURL)
+		return f.same(rs(RuleSecretFiles), rs(RuleNetwork, RuleIPURL))
 	}},
 	{Suspicious, "collects all environment variables and has network access", func(f facts) bool {
-		return f.has(RuleEnvHarvest) && f.has(RuleNetwork, RuleIPURL)
+		return f.same(rs(RuleEnvHarvest), rs(RuleNetwork, RuleIPURL))
 	}},
-	{Suspicious, "talks to a raw IP address", func(f facts) bool { return f.has(RuleIPURL) && f.has(RuleNetwork, RuleExec) }},
+	{Suspicious, "talks to a raw IP address", func(f facts) bool { return f.same(rs(RuleIPURL), rs(RuleNetwork, RuleExec)) }},
 	{Suspicious, "runs downloaded programs", func(f facts) bool { return f.has(RuleDownloadExec) }},
 	{Suspicious, "hides a large encoded blob next to code that runs it", func(f facts) bool {
-		return f.has(RuleEncoded) && f.has(RuleDynamicCode, RuleExec)
+		return f.same(rs(RuleEncoded), rs(RuleDynamicCode, RuleExec))
 	}},
 }
 

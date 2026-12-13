@@ -3,6 +3,7 @@ package inspect
 import (
 	"bytes"
 	"encoding/json"
+	"net/netip"
 	"path"
 	"regexp"
 	"strings"
@@ -27,6 +28,11 @@ const (
 	RuleDownloadExec Rule = "download-exec"  // downloads something and runs it
 	RulePersistence  Rule = "persistence"    // arranges to run again later (cron, startup, shell profile)
 	RuleBinary       Rule = "binary"         // ships a native executable
+	RuleDecode       Rule = "decode"         // decodes base64 or hex data
+	RuleBackground   Rule = "background"     // starts a detached background process
+	RuleOddVersion   Rule = "odd-version"    // a placeholder version like 99.9.9, typical of dependency confusion
+	RuleHidden       Rule = "hidden-code"    // code pushed off-screen after a long run of spaces
+	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
 )
 
 // Finding is one occurrence of a rule.
@@ -48,6 +54,8 @@ type pattern struct {
 	rule    Rule
 	re      *regexp.Regexp
 	needles [][]byte
+	// valid, when set, rejects matches the expression cannot rule out.
+	valid func(match []byte) bool
 }
 
 // pat builds a pattern; needles is a "|"-separated list of lower-case
@@ -61,6 +69,46 @@ func pat(rule Rule, needles, expr string) pattern {
 }
 
 func pats(ps ...pattern) []pattern { return ps }
+
+func withValid(p pattern, valid func([]byte) bool) pattern {
+	p.valid = valid
+	return p
+}
+
+// publicIP accepts a URL whose host is a public IPv4 address: loopback,
+// private, link-local, documentation and similar addresses are everyday
+// test and configuration values, not a remote server.
+func publicIP(m []byte) bool {
+	host := m[bytes.Index(m, []byte("://"))+3:]
+	addr, err := netip.ParseAddr(string(host))
+	if err != nil || !addr.Is4() {
+		return false
+	}
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast() {
+		return false
+	}
+	for _, p := range reservedNets {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+var reservedNets = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),   // carrier-grade NAT
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("1.1.1.1/32"), // public DNS resolvers, used in connectivity checks
+	netip.MustParsePrefix("1.0.0.1/32"),
+	netip.MustParsePrefix("8.8.8.8/32"),
+	netip.MustParsePrefix("8.8.4.4/32"),
+	netip.MustParsePrefix("9.9.9.9/32"),
+}
 
 // find returns the offset of the first match in text, or -1. The
 // expression only runs on a window around each keyword hit, which keeps
@@ -84,7 +132,7 @@ func (p pattern) find(text, lower []byte) int {
 				lo += nl + 1 // start at a line start so ^ anchors behave
 			}
 			hi := min(len(text), at+len(n)+window)
-			if loc := p.re.FindIndex(text[lo:hi]); loc != nil {
+			if loc := p.re.FindIndex(text[lo:hi]); loc != nil && (p.valid == nil || p.valid(text[lo+loc[0]:lo+loc[1]])) && !inComment(text, lo+loc[0]) {
 				if best < 0 || lo+loc[0] < best {
 					best = lo + loc[0]
 				}
@@ -94,6 +142,24 @@ func (p pattern) find(text, lower []byte) int {
 		}
 	}
 	return best
+}
+
+// inComment reports a match on a line that starts as a comment. Comments
+// mention APIs all the time; malware that hides code in comments cannot run
+// it from there.
+func inComment(text []byte, off int) bool {
+	start := bytes.LastIndexByte(text[:off], '\n') + 1
+	if off-start > 400 {
+		return false // a long (minified) line: the start says little
+	}
+	line := bytes.TrimLeft(text[start:off], " \t")
+	for _, c := range [][]byte{[]byte("//"), []byte("#"), []byte("*"), []byte("/*"), []byte("<!--"), []byte("REM "), []byte("::")} {
+		if bytes.HasPrefix(line, c) {
+			// "#!" shebangs and "#include" are code, as is "*" in an expression context.
+			return !bytes.HasPrefix(line, []byte("#!"))
+		}
+	}
+	return false
 }
 
 func (p pattern) mayMatch(lower []byte) bool {
@@ -121,22 +187,24 @@ var generic = join(
 		pat(RuleExfil, "pastebin.com|hastebin|paste.ee", `(?i)pastebin\.com/raw|hastebin\.com|paste\.ee/r/`),
 		pat(RuleExfil, "transfer.sh", `(?i)\btransfer\.sh\b`),
 		pat(RuleExfil, "ngrok", `(?i)[a-z0-9-]+\.ngrok(?:-free)?\.(?:io|app|dev)`),
-		pat(RuleExfil, "webhook.site|pipedream.net|requestbin|hookbin|requestcatcher|beeceptor", `(?i)webhook\.site|\.pipedream\.net|requestbin|hookbin\.com|\.requestcatcher\.com|\.beeceptor\.com`),
+		pat(RuleExfil, "webhook.site|pipedream.net|requestbin|hookbin|requestcatcher|beeceptor", `(?i)webhook\.site|\.pipedream\.net|requestbin\.(?:com|net|io)|hookbin\.com|\.requestcatcher\.com|\.beeceptor\.com`),
 		pat(RuleExfil, "burpcollaborator|oastify|.oast.|interact", `(?i)burpcollaborator\.net|\.oastify\.com|\.oast\.(?:pro|live|site|online|fun|me)\b|interact\.sh|\.interactsh\.com`),
 		pat(RuleExfil, "canarytokens|dnslog.cn|ceye.io|trycloudflare", `(?i)canarytokens\.com|dnslog\.cn|\.ceye\.io|\.trycloudflare\.com`),
-		pat(RuleIPURL, "://", `(?i)\b(?:https?|tcp|ws)://(?:\d{1,3}\.){3}\d{1,3}\b`),
+		withValid(pat(RuleIPURL, "://", `(?i)\b(?:https?|tcp|ws)://(?:\d{1,3}\.){3}\d{1,3}\b`), publicIP),
 		pat(RuleSecretFiles, ".ssh", `\.ssh/id_(?:rsa|ed25519|ecdsa|dsa)\b|\.ssh[/\\]+id_`),
 		pat(RuleSecretFiles, ".aws|.docker|.kube|.git-credentials|.pypirc", `\.aws[/\\]+credentials|\.docker[/\\]+config\.json|\.kube[/\\]+config|\.git-credentials|\.pypirc`),
 		pat(RuleSecretFiles, "/etc/shadow", `(?i)/etc/shadow\b`),
 		pat(RuleSecretFiles, "login data|leveldb|wallet.dat|nkbihfbeogaeaoehlefnkodbefgpgknn|exodus|electrum", `(?i)Login Data|Local Storage[/\\]+leveldb|\bwallet\.dat\b|nkbihfbeogaeaoehlefnkodbefgpgknn|Exodus[/\\]+exodus\.wallet|Electrum[/\\]+wallets`),
 		pat(RuleSecretFiles, "_history", `\.(?:bash|zsh)_history\b`),
-		pat(RuleSecretFiles, "169.254.169.254|metadata.google.internal", `169\.254\.169\.254|metadata\.google\.internal`),
 		pat(RuleDownloadExec, "curl|wget", `(?i)\b(?:curl|wget)\b[^|;&\n]{0,300}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`),
 		pat(RuleDownloadExec, "curl|wget", `(?i)\b(?:curl|wget)\b[^\n]{0,300}&&\s*(?:chmod\s+\+?[0-7x]+|\./)`),
-		pat(RuleDownloadExec, "iex|invoke-expression", `(?i)\b(?:Invoke-Expression|IEX)\b[^\n]{0,200}(?:DownloadString|Net\.WebClient|Invoke-WebRequest|iwr)`),
+		pat(RuleDownloadExec, "iex|invoke-expression", `(?i)\b(?:Invoke-Expression|IEX)\b\s*[(\$][^\n]{0,200}(?:DownloadString|Net\.WebClient|Invoke-WebRequest|\biwr\s+-?\w)|\b(?:iwr|Invoke-WebRequest)\b[^\n|]{0,200}\|\s*iex\b`),
 		pat(RuleDownloadExec, "powershell", `(?i)powershell(?:\.exe)?\b[^\n]{0,100}\s-(?:e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}`),
 		pat(RuleDownloadExec, "certutil|bitsadmin", `(?i)certutil(?:\.exe)?\s+-urlcache|bitsadmin(?:\.exe)?\s+/transfer`),
-		pat(RulePersistence, "crontab|/etc/cron.|currentversion|schtasks|launchagents|startup|authorized_keys", `(?i)\bcrontab\s+-|/etc/cron\.|\\CurrentVersion\\Run\b|schtasks(?:\.exe)?\s+/create|Library/LaunchAgents|Start Menu\\Programs\\Startup|\.ssh/authorized_keys`),
+		pat(RulePersistence, "crontab|/etc/cron.|currentversion|schtasks|launchagents|startup|authorized_keys|createshortcut", `(?i)\bcrontab\s+-|/etc/cron\.|\\+CurrentVersion\\+Run\b|schtasks(?:\.exe)?\s+/create|Library/LaunchAgents|Start Menu[\\/]+Programs[\\/]+Startup|\.ssh/authorized_keys|\.CreateShortcut\(`),
+		pat(RuleDecodeExec, "base64", `(?i)\bbase64\s+(?:-d|--decode|-D)\b[^\n]{0,60}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`),
+		pat(RuleLOLBin, "rundll32|regsvr32|mshta", `(?i)\b(?:rundll32|regsvr32|mshta)(?:\.exe)?\b`),
+		pat(RuleBackground, "nohup|setsid", `(?i)\b(?:nohup|setsid)\s+[^\n]{1,200}&`),
 	),
 )
 
@@ -153,8 +221,12 @@ var jsPatterns = pats(
 	pat(RuleExec, "child_process", `\bfrom\s+['"](?:node:)?child_process['"]`),
 	pat(RuleExec, "spawn_sync", `process\.binding\(\s*['"]spawn_sync['"]`),
 	pat(RuleEnvHarvest, "process.env)|process.env,|process.env ", `JSON\.stringify\(\s*process\.env\s*[,)]`),
-	pat(RuleEnvHarvest, "process.env)|process.env ", `Object\.(?:keys|entries|values|assign)\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)`),
+	pat(RuleEnvHarvest, "process.env)|process.env ", `Object\.(?:keys|entries|values|assign)\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)(?:[^.]|$|\.(?:map|forEach|reduce|join))`),
 	pat(RuleEnvHarvest, "process.env)|process.env ", `\bin\s+process\.env\s*\)`),
+	pat(RuleEnvHarvest, "process[", `(?:JSON\.stringify|Object\.(?:keys|entries|values))\(\s*process\[\s*['"]env['"]\s*\]`),
+	pat(RuleObfuscated, "require(", `require\(\s*(?:Buffer\.from|atob|String\.fromCharCode|Buffer\[|\[)\s*\(?|require\(\s*['"][^'"\n]{1,12}['"]\s*\+\s*['"]`),
+	pat(RuleDecode, "atob(|base64'|base64\"|hex'|hex\"", `\batob\s*\(|Buffer\.from\([^)]{1,400}?,\s*['"](?:base64|hex)['"]\s*\)`),
+	pat(RuleBackground, "detached", `\bdetached\s*:\s*(?:true|!0)`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `\bos\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleSystemInfo, "hostname(|userinfo(|networkinterfaces(", `require\(\s*['"](?:node:)?os['"]\s*\)\.(?:hostname|userInfo|networkInterfaces)\s*\(`),
 	pat(RuleDecodeExec, "atob(|unescape(|decodeuricomponent(|buffer.from(|fromcharcode(", `\b(?:eval|Function)\s*\(\s*(?:atob|unescape|decodeURIComponent|Buffer\.from|String\.fromCharCode)\s*\(`),
@@ -170,13 +242,16 @@ var pyPatterns = pats(
 	pat(RuleExec, "subprocess", `(?m)^\s*from\s+subprocess\s+import\b`),
 	pat(RuleExec, "os.system|os.popen|os.exec|os.spawn|os.startfile", `\bos\.(?:system|popen|exec[lv]p?e?|spawn[lv]p?e?|startfile)\s*\(`),
 	pat(RuleExec, "pty.spawn", `\bpty\.spawn\b`),
-	pat(RuleEnvHarvest, "os.environ", `(?:json\.dumps|str|dict|repr)\(\s*(?:dict\(\s*)?os\.environ\s*\)`),
+	pat(RuleEnvHarvest, "os.environ", `(?:json\.dumps|str|repr|base64\.b64encode)\(\s*(?:dict\(\s*)?os\.environ\s*\)|json\.dumps\(\s*dict\(\s*os\.environ`),
 	pat(RuleEnvHarvest, "os.environ", `\bfor\s+\w+(?:\s*,\s*\w+)?\s+in\s+os\.environ(?:\.items\(\))?\s*:`),
-	pat(RuleSystemInfo, "getuser(|gethostname(|platform.node|getlogin(|uname(|getnode(", `\b(?:getpass\.getuser|socket\.gethostname|platform\.node|os\.getlogin|platform\.uname|os\.uname|uuid\.getnode)\s*\(`),
+	pat(RuleSystemInfo, "getuser(|gethostname(|platform.node|getlogin(|uname(|getnode(", `\b(?:getpass\.getuser|socket\.gethostname|platform\.node|os\.getlogin|uuid\.getnode)\s*\(|\b(?:platform|os)\.uname\(\)(?:[^.\[\w]|$|\.(?:node|nodename)\b)`),
 	pat(RuleDecodeExec, "exec(|eval(|exec (|eval (", `\b(?:exec|eval)\s*\(\s*(?:base64\.|zlib\.|marshal\.|codecs\.decode|bytes\.fromhex|binascii\.|__import__\(\s*['"](?:base64|zlib|marshal|codecs)|lzma\.|bz2\.|gzip\.decompress|''\.join|"".join|bytearray|bytes\()`),
-	pat(RuleDecodeExec, "marshal.loads", `\bmarshal\.loads\s*\(`),
+	pat(RuleDecodeExec, "marshal.loads", `\bmarshal\.loads\s*\(\s*(?:base64\.|zlib\.|codecs\.|bytes\.fromhex|binascii\.|lzma\.|b['"]\\x)`),
 	pat(RuleDecodeExec, ".decode(", `\bexec\s*\(\s*\w+\.decode\(`),
 	pat(RuleDynamicCode, "exec(|eval(|exec (|eval (", `(?m)(?:^|[^.\w])(?:exec|eval)\s*\(`),
+	pat(RuleDownloadExec, "urlopen|requests.get|httpx.get", `\bexec\s*\(\s*[\w.]*(?:urlopen|requests\.get|httpx\.get)\s*\(`),
+	pat(RuleDecode, "b64decode|b32decode|b85decode|fromhex|decompress|codecs.decode", `\bb(?:64|32|85)decode\s*\(|\bbytes\.fromhex\s*\(|\b(?:zlib|lzma|bz2)\.decompress\s*\(|\bcodecs\.decode\s*\(`),
+	pat(RuleBackground, "start_new_session|detached_process|creationflags", `start_new_session\s*=\s*True|DETACHED_PROCESS|CREATE_NO_WINDOW`),
 	pat(RuleObfuscated, "pyarmor|lambda|__import__", `__pyarmor__|pyarmor_runtime|\bexec\(\(lambda\b|__import__\(\s*['"]\\x[0-9a-f]{2}`),
 )
 
@@ -228,10 +303,15 @@ func langOf(p string) lang {
 func Scan(files []File) []Finding {
 	s := &scanner{installFiles: map[string]bool{}}
 	for _, f := range files {
-		if f.Path == "package.json" {
+		switch f.Path {
+		case "package.json":
 			s.npmManifest(f)
+			s.version(f, npmVersion)
+		case "PKG-INFO":
+			s.version(f, pkgInfoVersion)
 		}
 	}
+	s.followInstallFiles(files)
 	for _, f := range files {
 		s.file(f)
 	}
@@ -242,6 +322,89 @@ type scanner struct {
 	findings     []Finding
 	installFiles map[string]bool
 	seen         map[string]bool
+}
+
+var (
+	npmVersion     = regexp.MustCompile(`"version"\s*:\s*"v?(\d+)\.`)
+	pkgInfoVersion = regexp.MustCompile(`(?m)^Version:\s*v?(\d+)\.`)
+	// localRef finds relative paths of code files in source text.
+	localRef = regexp.MustCompile(`['"\x60](\.{0,2}/?[\w@.-][\w@./-]*?)(\.(?:c?js|mjs|py|sh))?['"\x60]`)
+)
+
+// version flags placeholder versions such as 99.9.9 or 172.0.0: attackers
+// pick a version above anything a private registry could hold, so that
+// package managers prefer theirs (dependency confusion). Calendar versions
+// (2024.1.0) are normal and pass.
+func (s *scanner) version(f File, re *regexp.Regexp) {
+	m := re.FindSubmatch(f.Data)
+	if m == nil {
+		return
+	}
+	major := 0
+	for _, c := range m[1] {
+		major = major*10 + int(c-'0')
+		if major > 1e6 {
+			break
+		}
+	}
+	if major >= 99 && (major < 1990 || major > 2100) && major < 100000 {
+		s.add(Finding{Rule: RuleOddVersion, File: f.Path, Snippet: "version " + string(m[1]) + ".x"})
+	}
+}
+
+// followInstallFiles marks code that install-time files load or start as
+// install-time too: malware often keeps the hook itself innocent-looking
+// and does the work in a file it spawns.
+func (s *scanner) followInstallFiles(files []File) {
+	byPath := make(map[string]File, len(files))
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	queue := make([]string, 0, len(s.installFiles))
+	for p := range s.installFiles {
+		queue = append(queue, p)
+	}
+	for depth := 0; depth < 3 && len(queue) > 0; depth++ {
+		var next []string
+		for _, p := range queue {
+			f, ok := byPath[p]
+			if !ok || len(f.Data) > 512<<10 {
+				continue
+			}
+			for _, m := range localRef.FindAllSubmatch(f.Data, 200) {
+				ref := string(m[1]) + string(m[2])
+				if !strings.ContainsAny(ref, "/.") && len(m[2]) == 0 {
+					continue // a bare word, not a path
+				}
+				for _, cand := range resolveRef(path.Dir(p), ref) {
+					if _, ok := byPath[cand]; ok && !s.installFiles[cand] && langOf(cand) != langNone {
+						s.installFiles[cand] = true
+						next = append(next, cand)
+						break
+					}
+				}
+			}
+		}
+		queue = next
+	}
+}
+
+func resolveRef(dir, ref string) []string {
+	var bases []string
+	if strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") {
+		bases = []string{path.Join(dir, ref)}
+	} else {
+		// path.join(__dirname, "x/y.js") or a path from the package root.
+		bases = []string{path.Join(dir, ref), path.Clean(ref)}
+	}
+	var out []string
+	for _, b := range bases {
+		if strings.HasPrefix(b, "../") || b == ".." {
+			continue
+		}
+		out = append(out, b, b+".js", b+"/index.js", b+".py")
+	}
+	return out
 }
 
 func (s *scanner) add(f Finding) {
@@ -328,6 +491,9 @@ func (s *scanner) file(f File) {
 			s.add(Finding{Rule: RuleInstallHook, File: f.Path, Snippet: "setup.py overrides install commands (cmdclass)", InstallTime: true})
 		}
 	}
+	if !install && isAuxiliary(f.Path) {
+		return // tests, docs and examples do not run when the package is used
+	}
 	text := f.Data
 	lower := bytes.ToLower(text)
 	for _, p := range set {
@@ -344,14 +510,44 @@ func (s *scanner) file(f File) {
 			s.add(Finding{Rule: RuleObfuscated, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
 		}
 	}
-	if off, n := countHexEscapeRuns(text); n >= 30 {
+	if off, n := countHexEscapeRuns(text); n >= 30 && l == langJS {
 		line, snippet := lineAt(text, off)
 		s.add(Finding{Rule: RuleObfuscated, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+	}
+	if l == langJS || l == langPy {
+		if off := findHiddenCode(text); off >= 0 {
+			line, snippet := lineAt(text, off)
+			s.add(Finding{Rule: RuleHidden, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
+		}
 	}
 	if off := findEncodedBlob(text); off >= 0 {
 		line, snippet := lineAt(text, off)
 		s.add(Finding{Rule: RuleEncoded, File: f.Path, Line: line, Snippet: snippet, InstallTime: install})
 	}
+}
+
+// findHiddenCode finds code that follows 150+ spaces or tabs on one line,
+// which pushes it out of sight in editors and code review. It returns the
+// offset of the hidden code, or -1.
+func findHiddenCode(b []byte) int {
+	for i := 0; i < len(b); {
+		j := bytes.Index(b[i:], []byte("          ")) // 10 spaces: a cheap first check
+		if j < 0 {
+			return -1
+		}
+		start := i + j
+		k := start
+		for k < len(b) && (b[k] == ' ' || b[k] == '\t') {
+			k++
+		}
+		lineStart := bytes.LastIndexByte(b[:start], '\n') + 1
+		if k-start >= 150 && k < len(b) && b[k] != '\n' && b[k] != '\r' && start > lineStart &&
+			len(bytes.TrimSpace(b[lineStart:start])) > 0 {
+			return k
+		}
+		i = k + 1
+	}
+	return -1
 }
 
 // countObfuscatorIdents counts identifiers like _0x4f2a, the signature of
@@ -432,6 +628,22 @@ func findEncodedBlob(b []byte) int {
 		run = 0
 	}
 	return -1
+}
+
+// isAuxiliary reports test, documentation, example and benchmark files.
+func isAuxiliary(p string) bool {
+	parts := strings.Split(strings.ToLower(p), "/")
+	for _, d := range parts[:len(parts)-1] {
+		switch d {
+		case "ci", ".github", ".devcontainer", ".circleci", "test cases",
+			"test", "tests", "__tests__", "testing", "spec", "specs", "docs", "doc", "example", "examples",
+			"benchmark", "benchmarks", "bench", "fixtures", "__fixtures__", "__mocks__", "samples", "demo", "demos":
+			return true
+		}
+	}
+	base := parts[len(parts)-1]
+	return strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py") || base == "conftest.py" ||
+		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
 }
 
 func isHex(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
