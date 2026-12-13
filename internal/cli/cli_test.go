@@ -457,3 +457,23 @@ func TestCodeInspection(t *testing.T) {
 		t.Errorf("--no-inspect with --fail-on malicious-code: code %d, stderr %q", r.code, r.stderr)
 	}
 }
+
+func TestReportFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	write(t, target, []byte("keep\n"))
+	if err := os.Symlink(target, filepath.Join(dir, "out.sarif")); err != nil {
+		t.Skip(err)
+	}
+	write(t, filepath.Join(dir, "old", "requirements.txt"), []byte("a==1.0\n"))
+	write(t, filepath.Join(dir, "new", "requirements.txt"), []byte("a==1.1\n"))
+	for _, flag := range []string{"--sarif", "--output"} {
+		r := runCLI(t, dir, "old/requirements.txt", "new/requirements.txt", "--offline", flag, "out.sarif")
+		if r.code != ExitError || !strings.Contains(r.stderr, "symbolic link") {
+			t.Errorf("%s: exit %d: %s", flag, r.code, r.stderr)
+		}
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep\n" {
+		t.Errorf("target changed: %q", b)
+	}
+}

@@ -88,7 +88,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 	}
 
 	if len(d.Violations) > 0 {
-		fmt.Fprintf(b, "❌ **Check failed** (`--fail-on %s`): %s\n\n", esc(d.Policy), plural(len(d.Violations), "problem"))
+		fmt.Fprintf(b, "❌ **Check failed** (`%s`): %s\n\n", PolicyLabel(d), plural(len(d.Violations), "problem"))
 	}
 
 	writeAttention(b, d, rowLimit)
@@ -337,8 +337,11 @@ func esc(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	return b.String()
+	// Break URLs, which GitHub links automatically, with zero-width spaces.
+	return autolinks.Replace(b.String())
 }
+
+var autolinks = strings.NewReplacer("://", ":\u200b//", "www.", "www\u200b.", "WWW.", "WWW\u200b.", "Www.", "Www\u200b.")
 
 // code renders a name as inline code, which needs no escaping inside.
 func code(s string) string {

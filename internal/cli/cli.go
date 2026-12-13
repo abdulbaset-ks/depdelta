@@ -223,9 +223,16 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	}
 
 	var skippedFiles []string
-	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles)
+	var baseCommit string
+	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles, &baseCommit)
 	if err != nil {
 		return 0, err
+	}
+	// A change that edits the config also edits the policy that judges it.
+	// Say so, so a reviewer looks at that edit too.
+	var configNotes []string
+	if baseCommit != "" {
+		configNotes = configChanges(ctx, o, env, baseCommit)
 	}
 
 	opts := analyze.Options{MinAge: minAge, Now: env.Now}
@@ -246,7 +253,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	res.Notes = append(skippedFiles, res.Notes...)
+	res.Notes = append(append(configNotes, skippedFiles...), res.Notes...)
 	if cfg != nil {
 		res.ApplyLicensePolicy(cfg.Licenses)
 		ignores, expired := cfg.ActiveIgnores(env.Now())
@@ -256,6 +263,9 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	violations := res.Violations(policy)
 
 	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now()}
+	if cfg != nil && !o.failOnSet {
+		data.PolicyFile = cfg.Path
+	}
 	var out io.Writer = env.Stdout
 	var file *os.File
 	if o.output != "" && o.output != "-" {
@@ -263,7 +273,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(env.Dir, path)
 		}
-		if file, err = os.Create(path); err != nil {
+		if file, err = createReport(path); err != nil {
 			return 0, err
 		}
 		defer file.Close()
@@ -297,7 +307,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if len(violations) > 0 {
 		if file != nil || o.format != "text" {
 			// The report went elsewhere or is not for people; say why we fail.
-			fmt.Fprintf(env.Stderr, "depdelta: --fail-on %s: %d problem(s)\n", o.failOn, len(violations))
+			fmt.Fprintf(env.Stderr, "depdelta: %s: %d problem(s)\n", report.PolicyLabel(data), len(violations))
 			for _, v := range violations {
 				fmt.Fprintln(env.Stderr, "  -", v)
 			}
@@ -310,7 +320,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 // writeSARIF writes the extra SARIF report asked for with --sarif, so one
 // run can make both a readable report and a Code Scanning upload.
 func writeSARIF(path, dir string, data report.Data) error {
-	f, err := os.Create(absPath(path, dir))
+	f, err := createReport(absPath(path, dir))
 	if err != nil {
 		return err
 	}
@@ -319,6 +329,16 @@ func writeSARIF(path, dir string, data report.Data) error {
 		return err
 	}
 	return f.Close()
+}
+
+// createReport creates or truncates a report file. It refuses a path that
+// is a symbolic link or not a regular file: in CI the work tree is the
+// pull request's, and a link it plants there must not redirect the write.
+func createReport(path string) (*os.File, error) {
+	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to write %s: it is a symbolic link or not a regular file", path)
+	}
+	return os.Create(path)
 }
 
 // absPath resolves a file name given on the command line against dir.
@@ -349,7 +369,7 @@ func parseAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string) ([]analyze.Input, error) {
+func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string, baseOut *string) ([]analyze.Input, error) {
 	if len(args) == 2 && o.base == "" && o.head == "" {
 		return loadPair(ctx, args[0], args[1], forced, env)
 	}
@@ -386,6 +406,7 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 	if mb, err := repo.MergeBase(ctx, baseCommit, other); err == nil {
 		baseCommit = mb
 	}
+	*baseOut = baseCommit
 
 	var paths []string
 	if len(args) > 0 {

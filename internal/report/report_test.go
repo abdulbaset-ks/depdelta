@@ -190,9 +190,9 @@ func TestEmpty(t *testing.T) {
 }
 
 func TestEscape(t *testing.T) {
-	evil := "Hi @team <img src=x onerror=alert(1)> [click](http://evil) | `x` **bold**\nnext"
+	evil := "Hi @team <img src=x onerror=alert(1)> [click](http://evil) | `x` **bold**\nnext https://evil.example www.evil.example"
 	got := esc(evil)
-	for _, bad := range []string{"@team", "<", ">", "](", "`x`", "**", "\n"} {
+	for _, bad := range []string{"@team", "<", ">", "](", "`x`", "**", "\n", "://", "www."} {
 		if strings.Contains(got, bad) {
 			t.Errorf("esc left %q in %q", bad, got)
 		}

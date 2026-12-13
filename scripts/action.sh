@@ -115,6 +115,6 @@ if [[ "${INPUT_COMMENT:-true}" == "true" && -n "${PR_NUMBER:-}" ]]; then
 fi
 
 if [[ "$failed" == true ]]; then
-  echo "::error::depdelta: the fail-on policy (${INPUT_FAIL_ON}) was violated; see the report."
+  echo "::error::depdelta: the fail-on policy (${INPUT_FAIL_ON:-from .depdelta.yml}) was violated; see the report."
   exit 1
 fi

@@ -5,7 +5,10 @@ package lockfile
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Ecosystem names follow the OSV schema (https://ossf.github.io/osv-schema/).
@@ -186,9 +189,37 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	pkgs, unsafe := dropUnsafe(pkgs)
 	lf.Packages = dedupe(pkgs, p.ecosystem)
-	lf.Warnings = warnings
+	lf.Warnings = append(warnings, unsafe...)
 	return lf, nil
+}
+
+// dropUnsafe removes packages whose name or version holds control or
+// invisible formatting characters (such as bidirectional overrides). No
+// registry allows them, and printed in a terminal, a CI log or a pull
+// request comment they could hide text or inject commands.
+func dropUnsafe(pkgs []Package) ([]Package, []string) {
+	var warnings []string
+	kept := pkgs[:0]
+	for _, p := range pkgs {
+		if unsafeText(p.Name) || unsafeText(p.Version) {
+			warnings = append(warnings, fmt.Sprintf("skipped %s %s: the name or version holds control or invisible characters",
+				strconv.QuoteToASCII(p.Name), strconv.QuoteToASCII(p.Version)))
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept, warnings
+}
+
+func unsafeText(s string) bool {
+	for _, r := range s {
+		if r == utf8.RuneError || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
 }
 
 // dedupe merges duplicate name/version pairs and sorts the result.
@@ -225,6 +256,19 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 func lines(data []byte) []string {
 	s := strings.ReplaceAll(string(data), "\r\n", "\n")
 	return strings.Split(s, "\n")
+}
+
+// SameName reports whether two names denote the same package in an
+// ecosystem: PyPI names compare after PEP 503 normalization, and NuGet and
+// Packagist names ignore case.
+func SameName(eco Ecosystem, a, b string) bool {
+	switch eco {
+	case PyPI:
+		return normalizePyPI(a) == normalizePyPI(b)
+	case NuGet, Packagist:
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // normalizePyPI applies PEP 503 name normalization.

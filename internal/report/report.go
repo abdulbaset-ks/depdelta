@@ -74,6 +74,9 @@ type Data struct {
 	Violations []string
 	// Policy is the --fail-on value, for display.
 	Policy string
+	// PolicyFile names the config file the policy came from; empty when it
+	// came from --fail-on.
+	PolicyFile string
 	// MinAge is the --min-age setting, for display.
 	MinAge time.Duration
 	Now    time.Time
@@ -365,4 +368,12 @@ func sortedFlagCounts(m map[string]int) []string {
 		}
 	}
 	return out
+}
+
+// PolicyLabel says which policy failed and where it came from.
+func PolicyLabel(d Data) string {
+	if d.PolicyFile != "" {
+		return "fail-on " + d.Policy + " in " + d.PolicyFile
+	}
+	return "--fail-on " + d.Policy
 }

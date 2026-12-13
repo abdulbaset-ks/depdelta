@@ -33,7 +33,7 @@ func TestConfigFile(t *testing.T) {
 	}{
 		{name: "no config passes", code: ExitOK},
 		{name: "fail-on from the file", config: "fail-on: high\n", code: ExitFailed,
-			want: []string{"FAILED (--fail-on high)", "lodash 4.17.21 introduces GHSA-test"}},
+			want: []string{"FAILED (fail-on high in .depdelta.yml)", "lodash 4.17.21 introduces GHSA-test"}},
 		{name: "the --fail-on flag wins", config: "fail-on: high\n", args: []string{"--fail-on", "none"}, code: ExitOK,
 			reject: []string{"FAILED"}},
 		{name: "flag replaces fail-on-flags too", config: "fail-on: low\nfail-on-flags: [major]\n", args: []string{"--fail-on", "critical"}, code: ExitOK},
@@ -53,7 +53,7 @@ func TestConfigFile(t *testing.T) {
 			reject: []string{"ignored by config"}},
 		{name: "denied license", code: ExitFailed,
 			config: "fail-on-flags: [license-denied]\nlicenses:\n  deny: [MIT]\n",
-			want:   []string{"license MIT is not allowed by the repository config", "FAILED (--fail-on license-denied)"}},
+			want:   []string{"license MIT is not allowed by the repository config", "FAILED (fail-on license-denied in .depdelta.yml)"}},
 		{name: "license outside the allow list is reported", code: ExitOK,
 			config: "licenses:\n  allow: [Apache-2.0]\n",
 			want:   []string{"flags: 5 license-denied"}},
@@ -149,5 +149,36 @@ func TestConfigErrors(t *testing.T) {
 	}
 	if r := runCLI(t, dir, "old/pnpm-lock.yaml", "new/pnpm-lock.yaml", "--offline"); r.code != ExitError || !strings.Contains(r.stderr, "keep one") {
 		t.Errorf("both files: exit %d, %s", r.code, r.stderr)
+	}
+}
+
+func TestConfigEditedByTheChange(t *testing.T) {
+	dir := newRepo(t)
+	git(t, dir, "checkout", "-q", "main")
+	write(t, filepath.Join(dir, ".depdelta.yml"), []byte("fail-on-flags: [major]\n"))
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "policy")
+	git(t, dir, "checkout", "-q", "feature")
+	git(t, dir, "merge", "-q", "--no-edit", "main")
+
+	// The work tree's edit is reported.
+	write(t, filepath.Join(dir, ".depdelta.yml"), []byte("fail-on-flags: []\n"))
+	r := runCLI(t, dir, "--base", "main", "--offline")
+	if r.code != ExitOK || !strings.Contains(r.stdout, "this change edits .depdelta.yml, and the edited policy was used") {
+		t.Errorf("edit: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	// Deleting it is reported too.
+	if err := os.Remove(filepath.Join(dir, ".depdelta.yml")); err != nil {
+		t.Fatal(err)
+	}
+	r = runCLI(t, dir, "--base", "main", "--offline", "-f", "markdown")
+	if !strings.Contains(r.stdout, "this change deletes .depdelta.yml") {
+		t.Errorf("delete: exit %d\n%s", r.code, r.stdout)
+	}
+	// Unchanged: no note.
+	git(t, dir, "checkout", "-q", "--", ".depdelta.yml")
+	r = runCLI(t, dir, "--base", "main", "--offline", "-f", "json")
+	if strings.Contains(r.stdout, "this change") || r.code != ExitOK {
+		t.Errorf("unchanged: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 }

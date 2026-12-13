@@ -367,3 +367,51 @@ func TestTransitiveDedupe(t *testing.T) {
 		t.Errorf("debug = %+v, want transitive", p)
 	}
 }
+
+func TestUnsafeNamesAreSkipped(t *testing.T) {
+	data := []byte(`{"lockfileVersion": 3, "packages": {"": {},
+		"node_modules/good": {"version": "1.0.0"},
+		"node_modules/evil\u202egnp": {"version": "1.0.0"},
+		"node_modules/fine": {"version": "2.0.0\u001b[2K"},
+		"node_modules/ok": {"version": "2.0.0"}}}`)
+	lf, err := Parse("package-lock.json", FormatNpm, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lf.Packages) != 2 {
+		t.Fatalf("packages: %+v", lf.Packages)
+	}
+	if len(lf.Warnings) != 2 || !strings.Contains(strings.Join(lf.Warnings, " "), `\u202e`) {
+		t.Errorf("warnings: %q", lf.Warnings)
+	}
+	for _, s := range []string{"a\x1b[31m", "a\nb", "a\u200bb", "a\ufeff"} {
+		if !unsafeText(s) {
+			t.Errorf("%q should be unsafe", s)
+		}
+	}
+	for _, s := range []string{"@scope/name", "org.apache:commons", "1.0.0-rc.1+build", "名前"} {
+		if unsafeText(s) {
+			t.Errorf("%q should be safe", s)
+		}
+	}
+}
+
+func TestSameName(t *testing.T) {
+	cases := []struct {
+		eco  Ecosystem
+		a, b string
+		want bool
+	}{
+		{PyPI, "Pillow", "pillow", true},
+		{PyPI, "zope.interface", "Zope_Interface", true},
+		{NuGet, "Newtonsoft.Json", "newtonsoft.json", true},
+		{Packagist, "Symfony/HTTP-Kernel", "symfony/http-kernel", true},
+		{Npm, "React", "react", false},
+		{Go, "github.com/A/b", "github.com/a/b", false},
+	}
+	for _, c := range cases {
+		if got := SameName(c.eco, c.a, c.b); got != c.want {
+			t.Errorf("SameName(%s, %q, %q) = %v", c.eco, c.a, c.b, got)
+		}
+	}
+}

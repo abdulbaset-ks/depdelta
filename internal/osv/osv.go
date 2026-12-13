@@ -368,7 +368,7 @@ func build(group []*record, p lockfile.Package) Vuln {
 		}
 		recInfo := ""
 		for _, a := range r.Affected {
-			if a.Package.Name != p.Name || !sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
+			if !lockfile.SameName(p.Ecosystem, a.Package.Name, p.Name) || !sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
 				continue
 			}
 			if a.DatabaseSpecific.Informational != "" {
@@ -476,7 +476,7 @@ func severityOf(r *record, p lockfile.Package) (Severity, float64) {
 	consider(r.DatabaseSpecific.Severity)
 	scores(r.Severity)
 	for _, a := range r.Affected {
-		if a.Package.Name == p.Name && sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
+		if lockfile.SameName(p.Ecosystem, a.Package.Name, p.Name) && sameEcosystem(a.Package.Ecosystem, p.Ecosystem) {
 			consider(a.EcosystemSpecific.Severity)
 			consider(a.DatabaseSpecific.Severity)
 			scores(a.Severity)

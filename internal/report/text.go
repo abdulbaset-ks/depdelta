@@ -192,7 +192,7 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 		}
 	}
 	if len(d.Violations) > 0 {
-		fmt.Fprintf(b, "\n%sFAILED%s (--fail-on %s): %s\n", p.red+p.bold, p.reset, d.Policy, plural(len(d.Violations), "problem"))
+		fmt.Fprintf(b, "\n%sFAILED%s (%s): %s\n", p.red+p.bold, p.reset, PolicyLabel(d), plural(len(d.Violations), "problem"))
 		for _, v := range d.Violations {
 			fmt.Fprintf(b, "  - %s\n", v)
 		}
