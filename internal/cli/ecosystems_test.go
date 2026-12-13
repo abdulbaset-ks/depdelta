@@ -5,7 +5,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
+
+func TestUsageListsEveryFormat(t *testing.T) {
+	supported := usage[strings.Index(usage, "Supported:"):strings.Index(usage, "Flags:")]
+	for _, f := range lockfile.Formats() {
+		name := f
+		if f == "requirements.txt" {
+			name = "requirements*.txt"
+		}
+		if !strings.Contains(supported, name) {
+			t.Errorf("usage does not list %s", name)
+		}
+	}
+}
 
 func TestBaseFindsMoreEcosystems(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

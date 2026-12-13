@@ -48,7 +48,9 @@ Examples:
   depdelta HEAD~1:poetry.lock poetry.lock
 
 Supported: package-lock.json, npm-shrinkwrap.json, yarn.lock, pnpm-lock.yaml,
-requirements*.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod, Cargo.lock
+bun.lock, requirements*.txt, Pipfile.lock, poetry.lock, uv.lock, go.mod,
+Cargo.lock, Gemfile.lock, gems.locked, composer.lock, packages.lock.json,
+gradle.lockfile, buildscript-gradle.lockfile
 
 Flags:
 `
