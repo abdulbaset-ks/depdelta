@@ -51,8 +51,14 @@ func (p LicensePolicy) Accepts(expr string) bool {
 type licenseExpr struct {
 	tokens  []string
 	pos     int
+	depth   int
 	accepts func(string) bool
 }
+
+// maxLicenseDepth bounds parenthesis nesting. A license comes from an
+// untrusted lockfile or registry, and deep nesting would otherwise exhaust
+// the stack; anything deeper is not a real expression and is judged as text.
+const maxLicenseDepth = 32
 
 func (e *licenseExpr) next(word string) bool {
 	if e.pos < len(e.tokens) && strings.EqualFold(e.tokens[e.pos], word) {
@@ -84,7 +90,12 @@ func (e *licenseExpr) and() (ok, valid bool) {
 
 func (e *licenseExpr) atom() (ok, valid bool) {
 	if e.next("(") {
+		if e.depth >= maxLicenseDepth {
+			return false, false
+		}
+		e.depth++
 		ok, valid = e.or()
+		e.depth--
 		return ok, valid && e.next(")")
 	}
 	if e.pos >= len(e.tokens) {

@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
@@ -137,5 +138,18 @@ func TestIgnoreExcusesLicense(t *testing.T) {
 	}
 	if len(r.Ignored) != 1 || !reflect.DeepEqual(r.Ignored[0].Flags, []Flag{FlagRecent, FlagLicenseDenied}) {
 		t.Errorf("ignored = %+v", r.Ignored)
+	}
+}
+
+// A license string comes from an untrusted lockfile; deep nesting must not
+// overflow the stack.
+func TestLicenseDeepNesting(t *testing.T) {
+	p := LicensePolicy{Allow: []string{"MIT"}}
+	deep := strings.Repeat("(", 5_000_000) + "MIT" + strings.Repeat(")", 5_000_000)
+	if p.Accepts(deep) {
+		t.Error("a 5,000,000-level expression was accepted by an allow list")
+	}
+	if !p.Accepts("((((MIT))))") {
+		t.Error("shallow nesting should still be understood")
 	}
 }
