@@ -26,6 +26,9 @@ const (
 	Maven     Ecosystem = "Maven"
 )
 
+// Ecosystems lists every ecosystem a supported lockfile can belong to.
+var Ecosystems = []Ecosystem{Npm, PyPI, Go, CratesIO, RubyGems, Packagist, NuGet, Maven}
+
 // Package is one resolved package version found in a lockfile.
 type Package struct {
 	Name      string

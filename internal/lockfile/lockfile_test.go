@@ -323,6 +323,7 @@ func TestToolAndTransitive(t *testing.T) {
 		{"gomod/new/go.mod", ToolGo, []string{"github.com/exact/name@v1.0.1", "github.com/gin-gonic/gin@v1.9.1", "golang.org/x/net@v0.33.0"}, 1},
 		{"cargo/new/Cargo.lock", ToolCargo, []string{"smallvec@1.13.2", "time@0.3.36"}, 0},
 		{"nuget/new/packages.lock.json", ToolNuGet, []string{"Newtonsoft.Json@13.0.3", "Serilog@3.1.1"}, 4},
+		{"bun/new/bun.lock", ToolBun, []string{"@babel/code-frame@7.22.13", "lodash@4.17.21", "semver@7.5.1", "string-width@4.2.3"}, 13},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {

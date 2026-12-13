@@ -171,8 +171,20 @@ func packageFix(vs []Vuln, c diff.Change, t tool) *PackageFix {
 	}
 	var candidates, affected []string
 	for _, v := range vs {
-		if v.Fix != "" && !contains(candidates, v.Fix) {
-			candidates = append(candidates, v.Fix)
+		// Every fix any flaw has is a candidate, not only each one's
+		// smallest: a later fix of one range can be the version that
+		// removes them all.
+		cands := fixedEvents(v.Ranges)
+		if len(v.Ranges) == 0 || v.Fix != "" {
+			cands = append(cands, v.Fix)
+		}
+		if len(v.Ranges) == 0 {
+			cands = append(cands, v.Fixed...)
+		}
+		for _, x := range cands {
+			if x != "" && !contains(candidates, x) {
+				candidates = append(candidates, x)
+			}
 		}
 		for _, ver := range v.Versions {
 			if !contains(affected, ver) {
@@ -247,7 +259,8 @@ func remedy(v Vuln, c diff.Change, t tool) *Remedy {
 // safeArg matches package names and versions that are safe to show in a
 // shell command without quoting: no spaces, quotes or shell syntax, and no
 // leading dash that a tool would read as an option.
-var safeArg = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@._/~+-]*$`)
+// The colon is for Maven names (group:artifact); it has no meaning to a shell.
+var safeArg = regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9@._/~+:-]*$`)
 
 // transitive reports whether every affected new version is known to be
 // only a dependency of other packages.

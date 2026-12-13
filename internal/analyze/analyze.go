@@ -102,6 +102,9 @@ type Change struct {
 	// Remedy is the one upgrade that removes the most of the package's
 	// introduced and remaining vulnerabilities.
 	Remedy *PackageFix `json:"remedy,omitempty"`
+	// fixer recomputes Remedy for a subset of the vulnerabilities, after
+	// ignore entries remove some.
+	fixer func([]Vuln) *PackageFix
 }
 
 // Inspection summarizes what code inspection found in a new version.
@@ -253,7 +256,9 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
 			addRemedies(out.Introduced, c, tools[w.file])
 			addRemedies(out.Remaining, c, tools[w.file])
-			out.Remedy = packageFix(append(append([]Vuln{}, out.Introduced...), out.Remaining...), c, tools[w.file])
+			t := tools[w.file]
+			out.fixer = func(vs []Vuln) *PackageFix { return packageFix(vs, c, t) }
+			out.Remedy = out.fixer(append(append([]Vuln{}, out.Introduced...), out.Remaining...))
 		}
 		if c.Kind == diff.Added {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
@@ -394,11 +399,15 @@ func newestOld(w work) (lockfile.Package, bool) {
 	return lockfile.Package{}, false
 }
 
+// license prefers what the registry says (through deps.dev): the license
+// field of a lockfile in a pull request is written by whoever made the
+// change, and the license policy must not trust it over the registry. The
+// lockfile's value is used when deps.dev has none (or is not asked).
 func license(p lockfile.Package, info depsdev.Info) string {
-	if p.License != "" {
-		return p.License
+	if len(info.Licenses) > 0 {
+		return strings.Join(info.Licenses, " AND ")
 	}
-	return strings.Join(info.Licenses, " AND ")
+	return p.License
 }
 
 // normLicense makes "MIT AND Apache-2.0" equal "(Apache-2.0 AND MIT)".

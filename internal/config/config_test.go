@@ -75,7 +75,7 @@ func TestParseErrors(t *testing.T) {
 		{"ignore:\n  - reason: r\n", "needs an id (a vulnerability) or a package"},
 		{"ignore:\n  - id: X\n    version: 1.0.0\n    reason: r\n", "with a version needs a package"},
 		{"ignore:\n  - id: X\n    reason: r\n    expires: 31/01/2027\n", `c.yml:4: expires "31/01/2027" is not a date like 2027-01-31`},
-		{"ignore:\n  - package: x\n    ecosystem: maven\n    reason: r\n", `unknown ecosystem "maven"`},
+		{"ignore:\n  - package: x\n    ecosystem: cocoapods\n    reason: r\n", `unknown ecosystem "cocoapods"`},
 		{"ignore:\n  id: X\n", "ignore must be a list"},
 		{"fail-on: severe\n", `c.yml:1: fail-on: unknown severity "severe"`},
 		{"fail-on: high,typosquat\n", "fail-on takes one severity; put flags under fail-on-flags"},
@@ -166,5 +166,14 @@ func TestFind(t *testing.T) {
 	c, err := Load(alt, ".depdelta.yaml")
 	if err != nil || c.FailOn != "low" || c.Path != ".depdelta.yaml" {
 		t.Errorf("Load: %+v, %v", c, err)
+	}
+}
+
+func TestEveryEcosystemAccepted(t *testing.T) {
+	for _, eco := range []string{"rubygems", "Packagist", "nuget", "Maven", "crates.io"} {
+		c, err := Parse("c.yml", []byte("ignore:\n  - package: x\n    ecosystem: "+eco+"\n    reason: r\n"))
+		if err != nil || len(c.Ignore) != 1 {
+			t.Errorf("%s: %v", eco, err)
+		}
 	}
 }

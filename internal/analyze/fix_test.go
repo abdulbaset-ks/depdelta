@@ -144,6 +144,8 @@ func TestRemedy(t *testing.T) {
 			lockfile.ToolNpm, "", Remedy{Hint: "no fixed version yet"}},
 		{"hostile name gets no command", diff.Change{Name: "x;curl evil|sh", To: []string{"1.0.0"}, New: []lockfile.Package{pkg("x;curl evil|sh", "1.0.0", false)}},
 			lockfile.ToolNpm, "1.0.1", Remedy{Version: "1.0.1", Hint: "no command shown: the package name or version has unexpected characters"}},
+		{"Maven name gets the Gradle command", diff.Change{Name: "org.yaml:snakeyaml", To: []string{"1.33"}, New: []lockfile.Package{pkg("org.yaml:snakeyaml", "1.33", false)}},
+			lockfile.ToolGradle, "2.0", Remedy{Version: "2.0", Command: "./gradlew dependencies --write-locks", Hint: "first change the version of org.yaml:snakeyaml to 2.0 in the build file (or add a dependency constraint)"}},
 		{"option-like name gets no command", diff.Change{Name: "--registry=evil", To: []string{"1.0.0"}, New: []lockfile.Package{pkg("--registry=evil", "1.0.0", false)}},
 			lockfile.ToolNpm, "1.0.1", Remedy{Version: "1.0.1", Hint: "no command shown: the package name or version has unexpected characters"}},
 	}
@@ -186,6 +188,10 @@ func TestPackageFix(t *testing.T) {
 			v("A", "2.0.0", rng("SEMVER", "introduced", "0", "fixed", "1.5.0", "introduced", "2.0.0", "fixed", "2.0.1")),
 			v("B", "2.0.0", rng("SEMVER", "introduced", "2.0.0", "fixed", "3.0.0"))},
 			"3.0.0", 2, 0, true},
+		{"a later fix of a reopened range removes both", "1.0.0", []Vuln{
+			v("A", "1.0.0", rng("SEMVER", "introduced", "0", "fixed", "1.2.5", "introduced", "1.3.0", "fixed", "1.4.0")),
+			v("B", "1.0.0", open("1.3.5"))},
+			"1.4.0", 2, 0, true},
 		{"no fix at all", "1.0.0", []Vuln{v("A", "1.0.0", rng("SEMVER", "introduced", "0"))}, "", 0, 1, false},
 	}
 	for _, c := range cases {

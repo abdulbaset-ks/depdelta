@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/abdulbaset-ks/depdelta/internal/depsdev"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
@@ -151,5 +152,59 @@ func TestLicenseDeepNesting(t *testing.T) {
 	}
 	if !p.Accepts("((((MIT))))") {
 		t.Error("shallow nesting should still be understood")
+	}
+}
+
+func TestIgnoreVersionOnlyCoversThatNewVersion(t *testing.T) {
+	r := &Result{Files: []File{{Path: "package-lock.json", Ecosystem: "npm", Changes: []Change{{
+		Name: "esbuild", Kind: "upgraded", From: []string{"0.19.0"}, To: []string{"0.20.0", "0.19.0"},
+		Introduced: []Vuln{{Vuln: osv.Vuln{ID: "GHSA-new"}, Versions: []string{"0.20.0"}}},
+		Flags:      []Flag{FlagMalicious, FlagInstallScript, FlagVulnerable},
+	}}}}}
+	// 0.19.0 was already installed: an entry for it must not hide 0.20.0.
+	r.ApplyIgnores([]Ignore{{Package: "esbuild", Version: "0.19.0", Reason: "reviewed"}})
+	c := r.Files[0].Changes[0]
+	if len(r.Ignored) != 0 || !c.HasFlag(FlagMalicious) || len(c.Introduced) != 1 {
+		t.Fatalf("ignored %+v, flags %v, introduced %v", r.Ignored, c.Flags, c.Introduced)
+	}
+	// An entry for the new version hides its flaw, but the flags stay
+	// unless it is the only new version.
+	r.Files[0].Changes[0].To = []string{"0.20.0", "0.21.0", "0.19.0"}
+	r.ApplyIgnores([]Ignore{{Package: "esbuild", Version: "0.20.0", Reason: "reviewed"}})
+	c = r.Files[0].Changes[0]
+	if len(c.Introduced) != 0 || !c.HasFlag(FlagMalicious) || c.HasFlag(FlagVulnerable) {
+		t.Errorf("flags %v, introduced %v", c.Flags, c.Introduced)
+	}
+}
+
+func TestIgnoreRecomputesRemedy(t *testing.T) {
+	a := Vuln{Vuln: osv.Vuln{ID: "GHSA-a"}, Versions: []string{"1.0.0"}, Fix: "1.0.1"}
+	b := Vuln{Vuln: osv.Vuln{ID: "GHSA-b"}, Versions: []string{"1.0.0"}, Fix: "2.0.0"}
+	ch := diff.Change{Name: "p", To: []string{"1.0.0"}, New: []lockfile.Package{{Name: "p", Version: "1.0.0"}}}
+	fixer := func(vs []Vuln) *PackageFix { return packageFix(vs, ch, tool{lockfile.ToolNpm, "package-lock.json"}) }
+	c := Change{Name: "p", Kind: "added", To: []string{"1.0.0"}, Introduced: []Vuln{a}, Remaining: []Vuln{b}, fixer: fixer}
+	c.Remedy = fixer([]Vuln{a, b})
+	r := &Result{Files: []File{{Path: "package-lock.json", Ecosystem: "npm", Changes: []Change{c}}}}
+	if c.Remedy.Version != "2.0.0" {
+		t.Fatalf("before: %+v", c.Remedy)
+	}
+	r.ApplyIgnores([]Ignore{{ID: "GHSA-b", Reason: "not used"}})
+	got := r.Files[0].Changes[0]
+	if len(got.Remaining) != 0 || got.Remedy == nil || got.Remedy.Version != "1.0.1" || len(got.Remedy.Fixes) != 1 {
+		t.Errorf("after: remaining %v, remedy %+v", got.Remaining, got.Remedy)
+	}
+	r.ApplyIgnores([]Ignore{{ID: "GHSA-a", Reason: "not used"}})
+	if got := r.Files[0].Changes[0]; got.Remedy != nil {
+		t.Errorf("nothing left should give no remedy, got %+v", got.Remedy)
+	}
+}
+
+func TestRegistryLicenseWins(t *testing.T) {
+	p := lockfile.Package{Name: "x", Version: "1.0.0", License: "MIT"}
+	if got := license(p, depsdev.Info{Licenses: []string{"GPL-3.0-only"}}); got != "GPL-3.0-only" {
+		t.Errorf("a pull request's lockfile must not override the registry license, got %q", got)
+	}
+	if got := license(p, depsdev.Info{}); got != "MIT" {
+		t.Errorf("without registry data the lockfile license is used, got %q", got)
 	}
 }

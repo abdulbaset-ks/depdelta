@@ -354,7 +354,7 @@ func (p parser) ignore(n *yaml.Node) (Ignore, error) {
 	if e.Ecosystem != "" {
 		eco, ok := ecosystem(e.Ecosystem)
 		if !ok {
-			return e, p.errorf(n, "unknown ecosystem %q (use npm, PyPI, Go or crates.io)", e.Ecosystem)
+			return e, p.errorf(n, "unknown ecosystem %q (use one of %s)", e.Ecosystem, ecosystemList())
 		}
 		e.Ecosystem = eco
 	}
@@ -363,10 +363,18 @@ func (p parser) ignore(n *yaml.Node) (Ignore, error) {
 
 // ecosystem normalizes an ecosystem name written in any case.
 func ecosystem(s string) (string, bool) {
-	for _, eco := range []lockfile.Ecosystem{lockfile.Npm, lockfile.PyPI, lockfile.Go, lockfile.CratesIO} {
+	for _, eco := range lockfile.Ecosystems {
 		if strings.EqualFold(s, string(eco)) {
 			return string(eco), true
 		}
 	}
 	return "", false
+}
+
+func ecosystemList() string {
+	var names []string
+	for _, eco := range lockfile.Ecosystems {
+		names = append(names, string(eco))
+	}
+	return strings.Join(names, ", ")
 }

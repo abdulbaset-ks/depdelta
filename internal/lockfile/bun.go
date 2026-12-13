@@ -14,12 +14,32 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		// first element is "name@version" (or a workspace, git, file or URL
 		// reference).
 		Packages map[string][]json.RawMessage `json:"packages"`
+		// Each workspace's own dependencies, by the name it uses for them.
+		Workspaces map[string]struct {
+			Dependencies         map[string]string `json:"dependencies"`
+			DevDependencies      map[string]string `json:"devDependencies"`
+			OptionalDependencies map[string]string `json:"optionalDependencies"`
+			PeerDependencies     map[string]string `json:"peerDependencies"`
+		} `json:"workspaces"`
 	}
 	if err := json.Unmarshal(stripJSONC(data), &lock); err != nil {
 		return nil, nil, fmt.Errorf("invalid bun.lock: %w", err)
 	}
 	if lock.LockfileVersion == nil {
 		return nil, nil, fmt.Errorf("not a bun.lock: no lockfileVersion")
+	}
+	// A package is direct when a workspace depends on it by the name its
+	// top-level install path uses; nested paths ("a/b") are never direct.
+	var direct map[string]bool
+	if len(lock.Workspaces) > 0 {
+		direct = map[string]bool{}
+		for _, w := range lock.Workspaces {
+			for _, deps := range []map[string]string{w.Dependencies, w.DevDependencies, w.OptionalDependencies, w.PeerDependencies} {
+				for name := range deps {
+					direct[name] = true
+				}
+			}
+		}
 	}
 	var pkgs []Package
 	skipped := 0
@@ -37,7 +57,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			skipped++ // workspace:, github:, file:, link: or a tarball URL
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: name, Version: version})
+		pkgs = append(pkgs, Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]})
 	}
 	var warnings []string
 	if skipped > 0 {
