@@ -12,11 +12,11 @@
 
 | Package | Version | Finding |
 |---|---|---|
-| `esbuild`<br><sub>web/package-lock.json</sub> | 0.19.0 | ⚠️ runs an install script |
+| `golang.org/x/net`<br><sub>go.mod</sub> | v0.17.0 → v0.33.0 | ⚫ **unknown** [GO-2025-0001](https://osv.dev/vulnerability/GO-2025-0001): \(no summary\) · no fix available |
 | `express`<br><sub>web/package-lock.json</sub> | 4.17.1 | 🟡 **moderate** [GHSA-rv95-896h-c2vc](https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc): Express.js Open Redirect in malformed URLs · fixed in 4.19.2, 5.0.0-beta.3 |
+| `esbuild`<br><sub>web/package-lock.json</sub> | 0.19.0 | ⚠️ runs an install script |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ published 26 hours ago |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ license changed: MIT → WTFPL |
-| `golang.org/x/net`<br><sub>go.mod</sub> | v0.17.0 → v0.33.0 | ⚫ **unknown** [GO-2025-0001](https://osv.dev/vulnerability/GO-2025-0001): \(no summary\) · no fix available |
 
 #### `web/package-lock.json` (npm)
 

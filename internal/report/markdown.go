@@ -3,10 +3,12 @@ package report
 import (
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/osv"
 	"github.com/abdulbaset-ks/depdelta/internal/version"
 )
 
@@ -130,7 +132,10 @@ func renderMarkdown(d Data, rowLimit int) string {
 }
 
 func writeAttention(b *strings.Builder, d Data, rowLimit int) {
-	type row struct{ pkg, change, finding string }
+	type row struct {
+		pkg, change, finding string
+		rank                 int // higher sorts first
+	}
 	var rows []row
 	for _, f := range d.Result.Files {
 		for _, c := range f.Changes {
@@ -141,19 +146,26 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 			for _, v := range c.Introduced {
 				sev := v.Severity.String()
 				finding := fmt.Sprintf("%s **%s** [%s](%s): %s · %s", severityIcon[sev], sev, esc(v.ID), v.URL, esc(vulnTitle(v)), esc(fixedNote(v)))
-				rows = append(rows, row{pkg, esc(versions(c)), finding})
+				rows = append(rows, row{pkg, esc(versions(c)), finding, 10 + int(v.Severity)})
 			}
 			for _, fl := range otherFlags(c) {
 				if fl == analyze.FlagMajor {
 					continue
 				}
-				rows = append(rows, row{pkg, esc(versions(c)), "⚠️ " + esc(flagNote(c, fl, d.Now))})
+				rows = append(rows, row{pkg, esc(versions(c)), "⚠️ " + esc(flagNote(c, fl, d.Now)), 0})
 			}
 		}
 	}
 	if len(rows) == 0 {
 		return
 	}
+	// Unknown severity ranks with high: it may well be serious.
+	for i := range rows {
+		if rows[i].rank == 10 {
+			rows[i].rank = 10 + int(osv.High)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].rank > rows[j].rank })
 	b.WriteString("#### Needs attention\n\n| Package | Version | Finding |\n|---|---|---|\n")
 	for i, r := range rows {
 		if rowLimit >= 0 && i >= max(rowLimit, 20) {

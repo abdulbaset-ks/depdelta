@@ -142,6 +142,8 @@ jobs:
           fail-on: high,install-script
 ```
 
+<img src="docs/pr-comment.png" alt="A depdelta pull request comment listing a new high-severity vulnerability in semver 7.5.1 and a moderate one in time 0.3.36, followed by tables of every dependency change per lockfile" width="720">
+
 The action compares the pull request with its base branch, posts the report as
 a comment (and updates that same comment on every push), and adds it to the
 job summary. If no lockfile changed, it stays quiet.
