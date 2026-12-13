@@ -4,8 +4,8 @@
 - [x] diff engine + version ordering
 - [x] OSV client (querybatch + vuln details, severity incl. CVSS v3 calc)
 - [x] deps.dev client (license, publishedAt, deprecated)
-- [ ] analyze (introduced / resolved / remaining vulns, flags)
-- [ ] reports: text, markdown, json
+- [x] analyze (introduced / resolved / remaining vulns, flags)
+- [x] reports: text, markdown, json
 - [ ] CLI + git integration (--base/--head autodiscovery)
 - [ ] GitHub Action (action.yml) + example workflow
 - [ ] CI (test on linux/mac/windows, lint), release workflow

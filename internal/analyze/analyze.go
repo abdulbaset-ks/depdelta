@@ -1,0 +1,364 @@
+// Package analyze enriches lockfile changes with vulnerability data and
+// supply-chain risk signals.
+package analyze
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/abdulbaset-ks/depdelta/internal/depsdev"
+	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
+	"github.com/abdulbaset-ks/depdelta/internal/osv"
+)
+
+// Flag is a risk signal on a change.
+type Flag string
+
+const (
+	// FlagVulnerable: the change brings in a known vulnerability.
+	FlagVulnerable Flag = "vulnerable"
+	// FlagInstallScript: a new version runs scripts at install time and the
+	// previous one did not.
+	FlagInstallScript Flag = "install-script"
+	// FlagRecent: the new version was published very recently. Most
+	// malicious releases are caught and removed within days.
+	FlagRecent Flag = "recent"
+	// FlagLicenseChanged: the declared license differs from the previous version.
+	FlagLicenseChanged Flag = "license-changed"
+	// FlagDeprecated: the new version is marked deprecated by its registry.
+	FlagDeprecated Flag = "deprecated"
+	// FlagMajor: a major version bump, which may contain breaking changes.
+	FlagMajor Flag = "major"
+)
+
+// AllFlags lists every flag, in display order.
+var AllFlags = []Flag{FlagVulnerable, FlagInstallScript, FlagRecent, FlagLicenseChanged, FlagDeprecated, FlagMajor}
+
+// Vuln is a vulnerability together with the versions it affects.
+type Vuln struct {
+	osv.Vuln
+	Versions []string `json:"versions"`
+}
+
+// Change is one package change with its findings.
+type Change struct {
+	Name string    `json:"name"`
+	Kind diff.Kind `json:"kind"`
+	From []string  `json:"from,omitempty"`
+	To   []string  `json:"to,omitempty"`
+	// Introduced vulnerabilities affect a new version and did not affect
+	// any version present before.
+	Introduced []Vuln `json:"introduced_vulns,omitempty"`
+	// Remaining vulnerabilities affect a new version but were already present.
+	Remaining []Vuln `json:"remaining_vulns,omitempty"`
+	// Resolved vulnerabilities affected a removed version and affect none
+	// of the versions present after the change.
+	Resolved        []Vuln     `json:"resolved_vulns,omitempty"`
+	License         string     `json:"license,omitempty"`
+	PreviousLicense string     `json:"previous_license,omitempty"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	Flags           []Flag     `json:"flags,omitempty"`
+}
+
+// HasFlag reports whether the change carries f.
+func (c *Change) HasFlag(f Flag) bool {
+	for _, x := range c.Flags {
+		if x == f {
+			return true
+		}
+	}
+	return false
+}
+
+// File is the analysis of one lockfile.
+type File struct {
+	Path      string             `json:"path"`
+	Format    lockfile.Format    `json:"format"`
+	Ecosystem lockfile.Ecosystem `json:"ecosystem"`
+	Changes   []Change           `json:"changes"`
+	Warnings  []string           `json:"warnings,omitempty"`
+}
+
+// Result is the full analysis.
+type Result struct {
+	Files []File `json:"files"`
+	// VulnsChecked and MetadataChecked say which network checks ran.
+	VulnsChecked    bool `json:"vulns_checked"`
+	MetadataChecked bool `json:"metadata_checked"`
+	// Notes are problems that limited the analysis.
+	Notes []string `json:"notes,omitempty"`
+}
+
+// Input is one lockfile before and after a change.
+type Input struct {
+	Before, After *lockfile.Lockfile
+}
+
+// Options configures Run.
+type Options struct {
+	// OSV, when set, enables vulnerability checks.
+	OSV *osv.Client
+	// DepsDev, when set, enables license, publish date and deprecation checks.
+	DepsDev *depsdev.Client
+	// MinAge flags new versions published less than this long ago. Zero disables.
+	MinAge time.Duration
+	// Now is the current time; tests override it.
+	Now func() time.Time
+}
+
+type work struct {
+	file   int
+	change diff.Change
+	// kept are versions present before and after.
+	kept []lockfile.Package
+}
+
+// Run analyzes every input.
+func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
+	now := time.Now
+	if opts.Now != nil {
+		now = opts.Now
+	}
+	res := &Result{VulnsChecked: opts.OSV != nil, MetadataChecked: opts.DepsDev != nil}
+	var all []work
+	for i, in := range inputs {
+		after := in.After
+		res.Files = append(res.Files, File{
+			Path:      after.Path,
+			Format:    after.Format,
+			Ecosystem: after.Ecosystem,
+			Changes:   []Change{},
+			Warnings:  after.Warnings, // only the state after the change matters
+		})
+		afterSet := map[string]lockfile.Package{}
+		for _, p := range after.Packages {
+			afterSet[p.Name+"@"+p.Version] = p
+		}
+		for _, c := range diff.Compute(in.Before, after) {
+			w := work{file: i, change: c}
+			for _, v := range c.From {
+				if p, ok := afterSet[c.Name+"@"+v]; ok {
+					w.kept = append(w.kept, p)
+				}
+			}
+			all = append(all, w)
+		}
+	}
+
+	// Vulnerabilities for every version that appears or disappears, and for
+	// versions kept alongside them (so a flaw still present is not "resolved").
+	var vulns map[string][]osv.Vuln
+	if opts.OSV != nil {
+		var q []lockfile.Package
+		for _, w := range all {
+			q = append(q, w.change.New...)
+			q = append(q, w.change.Gone...)
+			q = append(q, w.kept...)
+		}
+		var err error
+		if vulns, err = opts.OSV.Query(ctx, uniq(q)); err != nil {
+			return nil, err
+		}
+	}
+
+	// Metadata for new versions and the newest previous version.
+	var meta map[string]depsdev.Info
+	if opts.DepsDev != nil {
+		var q []lockfile.Package
+		for _, w := range all {
+			q = append(q, w.change.New...)
+			if prev, ok := newestOld(w); ok {
+				q = append(q, prev)
+			}
+		}
+		var failed int
+		meta, failed = opts.DepsDev.Lookup(ctx, uniq(q))
+		if failed > 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("package metadata could not be fetched for %d package versions; license, age and deprecation checks may be incomplete", failed))
+		}
+	}
+
+	for _, w := range all {
+		c := w.change
+		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To}
+		if vulns != nil {
+			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
+		}
+		enrich(&out, w, meta, opts.MinAge, now())
+		res.Files[w.file].Changes = append(res.Files[w.file].Changes, out)
+	}
+	return res, nil
+}
+
+func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, resolved []Vuln) {
+	collect := func(pkgs []lockfile.Package) []Vuln {
+		var out []Vuln
+		for _, p := range pkgs {
+			for _, v := range vulns[osv.Key(p)] {
+				out = addVuln(out, v, p.Version)
+			}
+		}
+		return out
+	}
+	newV := collect(w.change.New)
+	goneV := collect(w.change.Gone)
+	keptV := collect(w.kept)
+	for _, v := range newV {
+		if containsVuln(goneV, v) || containsVuln(keptV, v) {
+			remaining = append(remaining, v)
+		} else {
+			introduced = append(introduced, v)
+		}
+	}
+	for _, v := range goneV {
+		if !containsVuln(newV, v) && !containsVuln(keptV, v) {
+			resolved = append(resolved, v)
+		}
+	}
+	sortVulns(introduced)
+	sortVulns(remaining)
+	sortVulns(resolved)
+	return introduced, remaining, resolved
+}
+
+func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Duration, now time.Time) {
+	c := w.change
+	if len(out.Introduced) > 0 {
+		out.Flags = append(out.Flags, FlagVulnerable)
+	}
+	// Install scripts: known from npm lockfiles.
+	hadScript := false
+	for _, p := range append(append([]lockfile.Package{}, c.Gone...), w.kept...) {
+		hadScript = hadScript || p.InstallScript
+	}
+	for _, p := range c.New {
+		if p.InstallScript && !hadScript {
+			out.Flags = append(out.Flags, FlagInstallScript)
+			break
+		}
+	}
+	if len(c.New) > 0 {
+		newest := c.New[0]
+		info, hasInfo := meta[depsdev.Key(newest)]
+		out.License = license(newest, info)
+		if hasInfo && !info.PublishedAt.IsZero() {
+			t := info.PublishedAt.UTC()
+			out.PublishedAt = &t
+			if minAge > 0 && now.Sub(t) < minAge {
+				out.Flags = append(out.Flags, FlagRecent)
+			}
+		}
+		if prev, ok := newestOld(w); ok {
+			prevLicense := license(prev, meta[depsdev.Key(prev)])
+			if out.License != "" && prevLicense != "" && normLicense(out.License) != normLicense(prevLicense) {
+				out.PreviousLicense = prevLicense
+				out.Flags = append(out.Flags, FlagLicenseChanged)
+			}
+		}
+		if hasInfo && info.Deprecated {
+			out.Flags = append(out.Flags, FlagDeprecated)
+		}
+	}
+	if c.Kind == diff.Upgraded && diff.IsMajorBump(c.From[0], c.To[0]) {
+		out.Flags = append(out.Flags, FlagMajor)
+	}
+}
+
+// newestOld returns the newest version present before the change, for
+// comparing licenses. Only meaningful when the package existed before.
+func newestOld(w work) (lockfile.Package, bool) {
+	if len(w.change.From) == 0 || len(w.change.New) == 0 {
+		return lockfile.Package{}, false
+	}
+	v := w.change.From[0]
+	for _, p := range append(append([]lockfile.Package{}, w.change.Gone...), w.kept...) {
+		if p.Version == v {
+			return p, true
+		}
+	}
+	return lockfile.Package{}, false
+}
+
+func license(p lockfile.Package, info depsdev.Info) string {
+	if p.License != "" {
+		return p.License
+	}
+	return strings.Join(info.Licenses, " AND ")
+}
+
+// normLicense makes "MIT AND Apache-2.0" equal "(Apache-2.0 AND MIT)".
+func normLicense(s string) string {
+	s = strings.NewReplacer("(", " ", ")", " ").Replace(s)
+	f := strings.Fields(strings.ToLower(s))
+	sort.Strings(f)
+	return strings.Join(f, " ")
+}
+
+func ids(v osv.Vuln) []string { return append([]string{v.ID}, v.Aliases...) }
+
+func sameVuln(a, b osv.Vuln) bool {
+	for _, x := range ids(a) {
+		for _, y := range ids(b) {
+			if x == y {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsVuln(list []Vuln, v Vuln) bool {
+	for _, x := range list {
+		if sameVuln(x.Vuln, v.Vuln) {
+			return true
+		}
+	}
+	return false
+}
+
+func addVuln(list []Vuln, v osv.Vuln, version string) []Vuln {
+	for i := range list {
+		if sameVuln(list[i].Vuln, v) {
+			if !contains(list[i].Versions, version) {
+				list[i].Versions = append(list[i].Versions, version)
+			}
+			return list
+		}
+	}
+	return append(list, Vuln{Vuln: v, Versions: []string{version}})
+}
+
+func sortVulns(v []Vuln) {
+	sort.SliceStable(v, func(i, j int) bool {
+		if v[i].Severity != v[j].Severity {
+			return v[i].Severity > v[j].Severity
+		}
+		return v[i].ID < v[j].ID
+	})
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func uniq(pkgs []lockfile.Package) []lockfile.Package {
+	seen := map[string]bool{}
+	var out []lockfile.Package
+	for _, p := range pkgs {
+		k := osv.Key(p)
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
