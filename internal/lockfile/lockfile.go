@@ -1,0 +1,203 @@
+// Package lockfile detects and parses dependency lockfiles into a flat list
+// of resolved packages.
+package lockfile
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Ecosystem names follow the OSV schema (https://ossf.github.io/osv-schema/).
+type Ecosystem string
+
+const (
+	Npm      Ecosystem = "npm"
+	PyPI     Ecosystem = "PyPI"
+	Go       Ecosystem = "Go"
+	CratesIO Ecosystem = "crates.io"
+)
+
+// Package is one resolved package version found in a lockfile.
+type Package struct {
+	Name      string
+	Version   string
+	Ecosystem Ecosystem
+	// License is set when the lockfile itself records it (npm v7+).
+	License string
+	// InstallScript is true when the lockfile records that the package runs
+	// install-time scripts (npm v7+ "hasInstallScript").
+	InstallScript bool
+}
+
+// Lockfile is a parsed lockfile.
+type Lockfile struct {
+	Path      string
+	Format    Format
+	Ecosystem Ecosystem
+	Packages  []Package
+	// Warnings describe entries that were skipped, such as unpinned requirements.
+	Warnings []string
+}
+
+// Format identifies a lockfile format.
+type Format string
+
+const (
+	FormatNpm          Format = "package-lock.json"
+	FormatYarn         Format = "yarn.lock"
+	FormatPnpm         Format = "pnpm-lock.yaml"
+	FormatRequirements Format = "requirements.txt"
+	FormatPipfile      Format = "Pipfile.lock"
+	FormatPoetry       Format = "poetry.lock"
+	FormatUv           Format = "uv.lock"
+	FormatGoMod        Format = "go.mod"
+	FormatCargo        Format = "Cargo.lock"
+)
+
+type parser struct {
+	ecosystem Ecosystem
+	parse     func(data []byte) ([]Package, []string, error)
+}
+
+var parsers = map[Format]parser{
+	FormatNpm:          {Npm, parseNpm},
+	FormatYarn:         {Npm, parseYarn},
+	FormatPnpm:         {Npm, parsePnpm},
+	FormatRequirements: {PyPI, parseRequirements},
+	FormatPipfile:      {PyPI, parsePipfile},
+	FormatPoetry:       {PyPI, parsePoetry},
+	FormatUv:           {PyPI, parseUv},
+	FormatGoMod:        {Go, parseGoMod},
+	FormatCargo:        {CratesIO, parseCargo},
+}
+
+// Formats lists every supported format name, sorted.
+func Formats() []string {
+	out := make([]string, 0, len(parsers))
+	for f := range parsers {
+		out = append(out, string(f))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseFormat validates a user-supplied format name.
+func ParseFormat(s string) (Format, error) {
+	if _, ok := parsers[Format(s)]; ok {
+		return Format(s), nil
+	}
+	if s == "npm-shrinkwrap.json" {
+		return FormatNpm, nil
+	}
+	return "", fmt.Errorf("unknown lockfile type %q (supported: %s)", s, strings.Join(Formats(), ", "))
+}
+
+// Detect returns the format of a lockfile from its file name.
+func Detect(path string) (Format, bool) {
+	base := path
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	switch base {
+	case "package-lock.json", "npm-shrinkwrap.json":
+		return FormatNpm, true
+	case "yarn.lock":
+		return FormatYarn, true
+	case "pnpm-lock.yaml":
+		return FormatPnpm, true
+	case "Pipfile.lock":
+		return FormatPipfile, true
+	case "poetry.lock":
+		return FormatPoetry, true
+	case "uv.lock":
+		return FormatUv, true
+	case "go.mod":
+		return FormatGoMod, true
+	case "Cargo.lock":
+		return FormatCargo, true
+	}
+	lower := strings.ToLower(base)
+	if strings.HasSuffix(lower, ".txt") && strings.Contains(lower, "requirements") {
+		return FormatRequirements, true
+	}
+	return "", false
+}
+
+// Parse parses data in the given format. An empty or missing file should be
+// passed as nil data; it parses to an empty lockfile.
+func Parse(path string, format Format, data []byte) (*Lockfile, error) {
+	p, ok := parsers[format]
+	if !ok {
+		return nil, fmt.Errorf("unknown lockfile type %q", format)
+	}
+	lf := &Lockfile{Path: path, Format: format, Ecosystem: p.ecosystem}
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return lf, nil
+	}
+	pkgs, warnings, err := p.parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	lf.Packages = dedupe(pkgs, p.ecosystem)
+	lf.Warnings = warnings
+	return lf, nil
+}
+
+// dedupe merges duplicate name/version pairs and sorts the result.
+func dedupe(pkgs []Package, eco Ecosystem) []Package {
+	type key struct{ name, version string }
+	idx := make(map[key]int, len(pkgs))
+	out := make([]Package, 0, len(pkgs))
+	for _, p := range pkgs {
+		p.Ecosystem = eco
+		k := key{p.Name, p.Version}
+		if i, ok := idx[k]; ok {
+			out[i].InstallScript = out[i].InstallScript || p.InstallScript
+			if out[i].License == "" {
+				out[i].License = p.License
+			}
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Version < out[j].Version
+	})
+	return out
+}
+
+// lines splits text into lines, tolerating CRLF line endings.
+func lines(data []byte) []string {
+	s := strings.ReplaceAll(string(data), "\r\n", "\n")
+	return strings.Split(s, "\n")
+}
+
+// normalizePyPI applies PEP 503 name normalization.
+func normalizePyPI(name string) string {
+	var b strings.Builder
+	prevSep := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if r == '-' || r == '_' || r == '.' {
+			if !prevSep {
+				b.WriteByte('-')
+			}
+			prevSep = true
+			continue
+		}
+		prevSep = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}

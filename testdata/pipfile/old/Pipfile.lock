@@ -1,0 +1,10 @@
+{
+    "_meta": {"hash": {"sha256": "x"}, "pipfile-spec": 6, "requires": {}, "sources": []},
+    "default": {
+        "urllib3": {"hashes": [], "version": "==1.26.4"},
+        "Jinja2": {"hashes": [], "version": "==2.11.2"}
+    },
+    "develop": {
+        "pytest": {"hashes": [], "version": "==6.2.5"}
+    }
+}
