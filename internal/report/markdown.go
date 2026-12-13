@@ -204,7 +204,7 @@ func esc(s string) string {
 		case '>':
 			b.WriteString("&gt;")
 		case '@':
-			b.WriteString("@​") // zero-width space prevents mentions
+			b.WriteString("@\u200b") // zero-width space prevents mentions
 		default:
 			b.WriteRune(r)
 		}
