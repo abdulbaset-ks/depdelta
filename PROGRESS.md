@@ -7,8 +7,8 @@
 - [x] analyze (introduced / resolved / remaining vulns, flags)
 - [x] reports: text, markdown, json
 - [x] CLI + git integration (--base/--head autodiscovery)
-- [ ] GitHub Action (action.yml) + example workflow
-- [ ] CI (test on linux/mac/windows, lint), release workflow
+- [x] GitHub Action (action.yml), tested locally with stub gh
+- [~] CI + release workflow written; verify CI run on GitHub
 - [ ] README, LICENSE, CONTRIBUTING, SECURITY
 - [ ] end-to-end verification against live APIs
 - [ ] make repo public

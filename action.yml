@@ -1,0 +1,68 @@
+name: depdelta dependency review
+description: Review what a pull request's dependency changes bring in — new known vulnerabilities, license changes, install scripts and brand-new releases.
+author: abdulbaset-ks
+branding:
+  icon: package
+  color: orange
+
+inputs:
+  base:
+    description: Git revision to compare against. Defaults to the pull request base, or the previous commit on push.
+    required: false
+    default: ""
+  head:
+    description: Git revision with the changes. Defaults to the checked-out work tree.
+    required: false
+    default: ""
+  fail-on:
+    description: Fail the step on a vulnerability severity (any, low, moderate, high, critical) and/or flags (install-script, recent, license-changed, deprecated, major), comma-separated. "none" never fails.
+    required: false
+    default: none
+  min-age:
+    description: Flag package versions published more recently than this (for example 7d or 72h; 0 disables).
+    required: false
+    default: 7d
+  paths:
+    description: Lockfiles to check, separated by spaces or new lines. Defaults to every changed lockfile.
+    required: false
+    default: ""
+  comment:
+    description: Post the report as a pull request comment and keep it up to date ("true" or "false").
+    required: false
+    default: "true"
+  args:
+    description: Extra command line arguments for depdelta, such as --no-metadata.
+    required: false
+    default: ""
+  github-token:
+    description: Token used to post the comment. Needs pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  failed:
+    description: '"true" when the fail-on policy was violated.'
+    value: ${{ steps.run.outputs.failed }}
+  report:
+    description: Path of the Markdown report.
+    value: ${{ steps.run.outputs.report }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/scripts/action.sh"
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_MIN_AGE: ${{ inputs.min-age }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_ARGS: ${{ inputs.args }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
