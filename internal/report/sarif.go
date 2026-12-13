@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
@@ -283,14 +284,25 @@ func (b *sarifBuilder) result(rule int, level, msg string, f analyze.File, c ana
 // line numbers, so pushing another commit to a pull request, or bumping
 // the package again, keeps the same alert instead of opening a new one.
 func fingerprint(rule, path, pkg string) string {
-	sum := sha256.Sum256([]byte(rule + "\x00" + sarifURI(path) + "\x00" + pkg))
+	sum := sha256.Sum256([]byte(rule + "\x00" + slashPath(path) + "\x00" + pkg))
 	return hex.EncodeToString(sum[:16])
 }
 
-// sarifURI turns a lockfile path into the relative URI Code Scanning
-// expects, with forward slashes on every OS.
-func sarifURI(path string) string {
+// slashPath writes a lockfile path with forward slashes on every OS.
+func slashPath(path string) string {
 	return strings.TrimPrefix(strings.ReplaceAll(path, `\`, "/"), "./")
+}
+
+// sarifURI turns a lockfile path into the relative URI Code Scanning
+// expects. Each segment is percent-encoded, so a directory named like
+// "a #b" or "x%20y" (chosen by whoever wrote the change) still points at
+// the right file instead of being read as a fragment or an escape.
+func sarifURI(path string) string {
+	parts := strings.Split(slashPath(path), "/")
+	for i, p := range parts {
+		parts[i] = url.PathEscape(p)
+	}
+	return strings.Join(parts, "/")
 }
 
 func pkgLabel(c analyze.Change) string {

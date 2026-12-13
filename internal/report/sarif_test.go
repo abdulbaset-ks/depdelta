@@ -3,6 +3,7 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -221,6 +222,9 @@ func validateSARIF(t *testing.T, data []byte) map[string]any {
 		if uri == "" || strings.HasPrefix(uri, "/") || strings.Contains(uri, `\`) {
 			t.Errorf("result %d: uri %q must be relative with forward slashes", i, uri)
 		}
+		if u, err := url.Parse(uri); err != nil || u.Scheme != "" || u.Fragment != "" || u.RawQuery != "" {
+			t.Errorf("result %d: uri %q is not a plain relative path reference", i, uri)
+		}
 		if line, _ := phys["region"].(map[string]any)["startLine"].(float64); line < 1 {
 			t.Errorf("result %d: startLine must be 1 or more", i)
 		}
@@ -231,4 +235,23 @@ func validateSARIF(t *testing.T, data []byte) map[string]any {
 		fingerprints[fp] = true
 	}
 	return log
+}
+
+func TestSARIFURI(t *testing.T) {
+	for _, c := range []struct{ path, want string }{
+		{"package-lock.json", "package-lock.json"},
+		{`web\app\package-lock.json`, "web/app/package-lock.json"},
+		{"./Cargo.lock", "Cargo.lock"},
+		{"a #b/package-lock.json", "a%20%23b/package-lock.json"},
+		{"x%20y/go.sum", "x%2520y/go.sum"},
+		{"q?/poetry.lock", "q%3F/poetry.lock"},
+	} {
+		if got := sarifURI(c.path); got != c.want {
+			t.Errorf("sarifURI(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+	// Escaping is for the URI only; the fingerprint keeps using the path.
+	if fingerprint("r", "a b/package-lock.json", "p") == fingerprint("r", "a%20b/package-lock.json", "p") {
+		t.Error("fingerprints of different paths should differ")
+	}
 }
