@@ -96,7 +96,7 @@ vulnerability or the findings of a package, and must say why.
 | Key | Required | Meaning |
 |---|---|---|
 | `id` | `id` or `package` | A vulnerability id. Aliases count too: `CVE-2024-1234` also ignores the `GHSA-` record for the same flaw. |
-| `package` | `id` or `package` | A package name. With `id`, the vulnerability is ignored only in this package; without, every finding of the package is (vulnerabilities and flags such as `install-script` or `license-denied`). |
+| `package` | `id` or `package` | A package name. With `id`, the vulnerability is ignored only in this package; without, every finding of the package is (vulnerabilities and every flag, including `malicious-code`, `install-script` and `license-denied`). |
 | `version` | no | Only this version of `package` (the version the change brings in). |
 | `ecosystem` | no | Only in this ecosystem: `npm`, `PyPI`, `Go` or `crates.io`. |
 | `reason` | yes | Why it is safe to ignore. Shown in every report. |
@@ -140,6 +140,10 @@ is reported (and can fail the run) again, and the report shows a note such as:
   note: .depdelta.yml:9: ignore entry for GHSA-c2qf-rxjj-qqgw expired on 2027-03-31 and no longer applies (reason was: ...)
 ```
 
+An entry with a `package` but no `id` or `version` also hides findings in
+every future version of that package, including `malicious-code` if a later
+release is compromised. Prefer adding `version`, `expires`, or both.
+
 Ignore entries only hide findings; the package change itself is still listed.
 Vulnerabilities that were already present before the change never fail a
 run, so they need no entry.
@@ -162,14 +166,15 @@ to override the file.
 
 ## Errors
 
-A config that cannot be fully understood stops depdelta with exit status 2,
+A config that cannot be fully understood (including a second YAML document
+after `---`) stops depdelta with exit status 2,
 instead of silently checking less than intended. The message names the file
 and line:
 
 ```text
 depdelta: .depdelta.yml:2: unknown key "fail-on-flag" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)
 depdelta: .depdelta.yml:7: the ignore entry for GHSA-c2qf-rxjj-qqgw needs a reason, so others know why it is safe
-depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-03-31
+depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-01-31
 ```
 
 ## Reviewing changes to the config
