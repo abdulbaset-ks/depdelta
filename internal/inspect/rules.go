@@ -36,6 +36,8 @@ const (
 	RuleOddVersion   Rule = "odd-version"    // a placeholder version like 99.9.9, typical of dependency confusion
 	RuleHidden       Rule = "hidden-code"    // code pushed off-screen after a long run of spaces
 	RuleSelfPublish  Rule = "self-publish"   // publishes packages itself (worms and spam)
+	RuleDependency   Rule = "dependency"     // a declared runtime dependency (Snippet is its name)
+	RuleVersion      Rule = "version"        // the declared version (Snippet), for comparing releases
 	RuleLOLBin       Rule = "system-proxy"   // starts Windows programs malware uses to run payloads (rundll32, mshta)
 )
 
@@ -233,7 +235,7 @@ var jsPatterns = pats(
 	pat(RuleExec, "child_process", `require\(\s*['"](?:node:)?child_process['"]\s*\)`),
 	pat(RuleExec, "child_process", `\bfrom\s+['"](?:node:)?child_process['"]`),
 	pat(RuleExec, "spawn_sync", `process\.binding\(\s*['"]spawn_sync['"]`),
-	pat(RuleEnvHarvest, "process.env)|process.env,|process.env ", `JSON\.stringify\(\s*process\.env\s*[,)]`),
+	pat(RuleEnvHarvest, "process.env)|process.env,|process.env ", `JSON\.stringify\(\s*process\.env\s*[,)]|JSON\.stringify\(\s*\{[^;]{0,300}?:\s*process\.env\s*[,}]`),
 	pat(RuleEnvHarvest, "process.env)|process.env ", `Object\.(?:keys|entries|values|assign)\(\s*(?:\{\}\s*,\s*)?process\.env\s*\)(?:[^.]|$|\.(?:map|forEach|reduce|join))`),
 	pat(RuleEnvHarvest, "process.env)|process.env ", `\bfor\s*\(\s*(?:const|let|var)?\s*\w+\s+in\s+process\.env\s*\)`),
 	pat(RuleEnvHarvest, "process[", `(?:JSON\.stringify|Object\.(?:keys|entries|values))\(\s*process\[\s*['"]env['"]\s*\]`),
@@ -255,7 +257,7 @@ var pyPatterns = pats(
 	pat(RuleExec, "subprocess", `(?m)^\s*from\s+subprocess\s+import\b`),
 	pat(RuleExec, "os.system|os.popen|os.exec|os.spawn|os.startfile", `\bos\.(?:system|popen|exec[lv]p?e?|spawn[lv]p?e?|startfile)\s*\(`),
 	pat(RuleExec, "pty.spawn", `\bpty\.spawn\b`),
-	pat(RuleEnvHarvest, "os.environ", `(?:json\.dumps|str|repr|base64\.b64encode)\(\s*(?:dict\(\s*)?os\.environ\s*\)|json\.dumps\(\s*dict\(\s*os\.environ`),
+	pat(RuleEnvHarvest, "os.environ", `(?:json\.dumps|str|repr|base64\.b64encode)\(\s*(?:dict\(\s*)?os\.environ\s*\)|json\.dumps\(\s*dict\(\s*os\.environ|json\.dumps\(\s*\{[^\n]{0,300}?:\s*(?:dict\(\s*)?os\.environ\s*\)?\s*[,}]`),
 	pat(RuleEnvHarvest, "os.environ", `\bfor\s+\w+(?:\s*,\s*\w+)?\s+in\s+os\.environ(?:\.items\(\))?\s*:`),
 	pat(RuleSystemInfo, "getuser(|gethostname(|platform.node|getlogin(|uname(|getnode(", `\b(?:getpass\.getuser|socket\.gethostname|platform\.node|os\.getlogin|uuid\.getnode)\s*\(|\b(?:platform|os)\.uname\(\)(?:[^.\[\w]|$|\.(?:node|nodename)\b)`),
 	pat(RuleDecodeExec, "exec(|eval(|exec (|eval (", `\b(?:exec|eval)\s*\(\s*(?:base64\.|zlib\.|marshal\.|codecs\.decode|bytes\.fromhex|binascii\.|__import__\(\s*['"](?:base64|zlib|marshal|codecs)|lzma\.|bz2\.|gzip\.decompress|''\.join|"".join|bytearray|bytes\()`),
@@ -322,6 +324,9 @@ func Scan(files []File) []Finding {
 			s.version(f, npmVersion)
 		case "PKG-INFO":
 			s.version(f, pkgInfoVersion)
+			s.pkgInfoMeta(f)
+		case "Cargo.toml":
+			s.cargoMeta(f)
 		}
 	}
 	s.followInstallFiles(files)
@@ -420,6 +425,63 @@ func resolveRef(dir, ref string) []string {
 	return out
 }
 
+// meta records manifest facts used to compare releases; they never decide a
+// verdict on their own.
+func (s *scanner) meta(rule Rule, file, value string) {
+	value = Sanitize(strings.TrimSpace(value))
+	if value == "" || len(value) > 214 {
+		return
+	}
+	s.findings = append(s.findings, Finding{Rule: rule, File: file, Snippet: value})
+}
+
+var (
+	pkgInfoRequires = regexp.MustCompile(`(?m)^Requires-Dist:\s*([A-Za-z0-9][A-Za-z0-9._-]*)([^\n]*)$`)
+	pkgInfoVer      = regexp.MustCompile(`(?m)^Version:\s*(\S+)`)
+	cargoDepLine    = regexp.MustCompile(`(?m)^([A-Za-z0-9_-]+)\s*=`)
+	cargoPkgVersion = regexp.MustCompile(`(?m)^version\s*=\s*"([^"]+)"`)
+)
+
+func (s *scanner) pkgInfoMeta(f File) {
+	if m := pkgInfoVer.FindSubmatch(f.Data); m != nil {
+		s.meta(RuleVersion, f.Path, string(m[1]))
+	}
+	for _, m := range pkgInfoRequires.FindAllSubmatch(f.Data, 500) {
+		if bytes.Contains(m[2], []byte("extra ==")) || bytes.Contains(m[2], []byte("extra==")) {
+			continue // optional extras are not installed by default
+		}
+		s.meta(RuleDependency, f.Path, strings.ToLower(string(m[1])))
+	}
+}
+
+// cargoMeta reads the [package] version and [dependencies] names of a
+// Cargo.toml without a full TOML parser; it only needs names.
+func (s *scanner) cargoMeta(f File) {
+	section := ""
+	for _, line := range strings.Split(string(f.Data), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			section = strings.Trim(t, "[] ")
+			continue
+		}
+		switch {
+		case section == "package":
+			if m := cargoPkgVersion.FindStringSubmatch(t); m != nil {
+				s.meta(RuleVersion, f.Path, m[1])
+			}
+		case section == "dependencies":
+			if m := cargoDepLine.FindStringSubmatch(t); m != nil {
+				s.meta(RuleDependency, f.Path, m[1])
+			}
+		case strings.HasPrefix(section, "dependencies."):
+			s.meta(RuleDependency, f.Path, strings.TrimPrefix(section, "dependencies."))
+		}
+	}
+}
+
+// IsMeta reports rules that record manifest facts rather than behavior.
+func IsMeta(r Rule) bool { return r == RuleDependency || r == RuleVersion }
+
 func (s *scanner) add(f Finding) {
 	if s.seen == nil {
 		s.seen = map[string]bool{}
@@ -435,10 +497,21 @@ func (s *scanner) add(f Finding) {
 // npmManifest records install hooks and the files they run.
 func (s *scanner) npmManifest(f File) {
 	var m struct {
-		Scripts map[string]any `json:"scripts"`
+		Version              any            `json:"version"`
+		Scripts              map[string]any `json:"scripts"`
+		Dependencies         map[string]any `json:"dependencies"`
+		OptionalDependencies map[string]any `json:"optionalDependencies"`
 	}
 	if json.Unmarshal(f.Data, &m) != nil {
 		return
+	}
+	if v, ok := m.Version.(string); ok {
+		s.meta(RuleVersion, f.Path, v)
+	}
+	for _, deps := range []map[string]any{m.Dependencies, m.OptionalDependencies} {
+		for name := range deps {
+			s.meta(RuleDependency, f.Path, name)
+		}
 	}
 	for _, hook := range []string{"preinstall", "install", "postinstall"} {
 		cmd, ok := m.Scripts[hook].(string)

@@ -2,8 +2,12 @@ package inspect
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strings"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
+	"github.com/abdulbaset-ks/depdelta/internal/typo"
 )
 
 // Level is how alarming a package version looks.
@@ -216,36 +220,154 @@ func Assess(findings []Finding) Verdict {
 // the new version looks worse, and its findings are limited to rules the old
 // version did not trigger.
 func Compare(old, new []Finding) Verdict {
-	nv := Assess(new)
-	if nv.Level == Clean {
+	added := addedDependencies(old, new)
+	if Assess(new).Level == Clean && len(added) == 0 {
 		return Verdict{}
 	}
-	ov := Assess(old)
-	oldRules := collect(old)
+	// Judge each file against its own previous version. A trusted package
+	// that already uses the network somewhere must not hide injected code
+	// that also uses it: what matters is what changed, and where.
+	oldByFile := map[string]map[Rule]bool{}
+	oldInstall := map[Rule]bool{}
+	for _, x := range old {
+		f := baseFile(x.File)
+		if oldByFile[f] == nil {
+			oldByFile[f] = map[Rule]bool{}
+		}
+		oldByFile[f][x.Rule] = true
+		if x.InstallTime {
+			oldInstall[x.Rule] = true
+		}
+	}
+	changed := map[string]bool{}
 	var fresh []Finding
 	for _, x := range new {
-		if !oldRules.any[x.Rule] || (x.InstallTime && !oldRules.install[x.Rule]) {
+		if IsMeta(x.Rule) {
+			continue
+		}
+		f := baseFile(x.File)
+		if !oldByFile[f][x.Rule] || (x.InstallTime && !oldInstall[x.Rule]) {
+			changed[f] = true
 			fresh = append(fresh, x)
 		}
 	}
+	if len(fresh) == 0 {
+		return added.verdict(Verdict{})
+	}
+	// The context of a change: every finding of the changed files, plus
+	// the install hooks that decide whether code runs at install time.
+	subset := func(fs []Finding) []Finding {
+		var out []Finding
+		for _, x := range fs {
+			if changed[baseFile(x.File)] || x.Rule == RuleInstallHook || x.Rule == RuleOddVersion {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	nv, ov := Assess(subset(new)), Assess(subset(old))
+	if nv.Level == Clean {
+		return added.verdict(Verdict{})
+	}
 	if nv.Level <= ov.Level {
-		// Same level as before: only alarm if the new reasons are new.
 		var newReasons []string
 		for _, r := range nv.Reasons {
 			if !contains(ov.Reasons, r) {
 				newReasons = append(newReasons, r)
 			}
 		}
-		if len(newReasons) == 0 || len(fresh) == 0 {
-			return Verdict{}
+		if len(newReasons) == 0 {
+			return added.verdict(Verdict{})
 		}
 		nv.Reasons = newReasons
 	}
 	nv.Findings = fresh
-	if len(nv.Findings) == 0 {
-		nv.Findings = new
+	return added.verdict(nv)
+}
+
+// newDeps are dependencies a release adds, when the release is a patch:
+// the same major and minor version as before. Patch releases fix bugs; a
+// hijacked release that slips in a malicious package looks exactly like one
+// that adds a dependency in a patch.
+type newDeps []Finding
+
+func addedDependencies(old, new []Finding) newDeps {
+	var oldVer, newVer string
+	had := map[string]bool{}
+	oldHasManifest := false
+	for _, x := range old {
+		switch x.Rule {
+		case RuleVersion:
+			oldVer = x.Snippet
+			oldHasManifest = true
+		case RuleDependency:
+			had[x.Snippet] = true
+		}
 	}
-	return nv
+	for _, x := range new {
+		if x.Rule == RuleVersion {
+			newVer = x.Snippet
+		}
+	}
+	if !oldHasManifest || !samePatchLine(oldVer, newVer) {
+		return nil
+	}
+	var out newDeps
+	for _, x := range new {
+		// Well-known packages are ordinary additions; attackers add packages
+		// nobody uses yet.
+		if x.Rule == RuleDependency && !had[x.Snippet] && !typo.Known(manifestEcosystem(x.File), x.Snippet) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func manifestEcosystem(file string) lockfile.Ecosystem {
+	switch path.Base(file) {
+	case "PKG-INFO":
+		return lockfile.PyPI
+	case "Cargo.toml":
+		return lockfile.CratesIO
+	}
+	return lockfile.Npm
+}
+
+// samePatchLine reports versions that differ only after major.minor.
+func samePatchLine(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	pa, pb := strings.SplitN(strings.TrimPrefix(a, "v"), ".", 3), strings.SplitN(strings.TrimPrefix(b, "v"), ".", 3)
+	return len(pa) == 3 && len(pb) == 3 && pa[0] == pb[0] && pa[1] == pb[1]
+}
+
+func (d newDeps) verdict(v Verdict) Verdict {
+	if len(d) == 0 {
+		return v
+	}
+	var names []string
+	for _, x := range d {
+		names = append(names, x.Snippet)
+	}
+	sort.Strings(names)
+	if len(names) > 3 {
+		names = append(names[:3], fmt.Sprintf("and %d more", len(names)-3))
+	}
+	if v.Level < Suspicious {
+		v.Level = Suspicious
+	}
+	v.Reasons = append(v.Reasons, "a patch release adds new dependencies: "+strings.Join(names, ", "))
+	v.Findings = append(v.Findings, d...)
+	return v
+}
+
+// baseFile strips the hook note from "package.json (postinstall)".
+func baseFile(f string) string {
+	if i := strings.Index(f, " ("); i >= 0 {
+		return f[:i]
+	}
+	return f
 }
 
 func contains(list []string, s string) bool {
