@@ -1,0 +1,202 @@
+# depdelta
+
+[![CI](https://github.com/abdulbaset-ks/depdelta/actions/workflows/ci.yml/badge.svg)](https://github.com/abdulbaset-ks/depdelta/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/abdulbaset-ks/depdelta.svg)](https://pkg.go.dev/github.com/abdulbaset-ks/depdelta)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**See what a dependency change really brings in.**
+
+A one-line version bump in `package.json` can rewrite hundreds of lines of
+`package-lock.json`. Nobody reads that diff. depdelta reads it for you and
+answers the questions a reviewer should ask:
+
+- **Does this add a known vulnerability?** And does it fix any?
+- **Does a new package run code at install time?**
+- **Was this version published a few hours ago?** Most malicious releases are caught within days.
+- **Did the license change?** Is the version deprecated? Is it a major bump?
+
+It works on your machine, in CI, and as a GitHub Action that comments on pull requests.
+
+```console
+$ depdelta --base main
+web/yarn.lock (npm): 3 added, 2 upgraded, 1 removed
+  ↑ @babel/code-frame 7.12.13 → 7.22.13  MIT
+  ↑ lodash 4.17.20 → 4.17.21             MIT
+      still affected by 2 known vulnerabilities already present before (use --verbose)
+      resolves GHSA-35jh-r3h4-6jhm, GHSA-29mw-wpgm-hmr9
+  + lru-cache 6.0.0                      ISC
+  - minimist 1.2.5
+      resolves GHSA-xvch-5gv4-984h
+  + semver 7.5.1                         ISC
+      HIGH GHSA-c2qf-rxjj-qqgw semver vulnerable to Regular Expression Denial of Service (fixed in 7.5.2)
+  + yallist 4.0.0                        ISC
+
+Summary: 6 changes in 1 file (3 added, 2 upgraded, 1 removed)
+  vulnerabilities: 1 introduced (1 high), 3 resolved
+```
+
+## Supported lockfiles
+
+| Ecosystem | Files |
+|---|---|
+| npm | `package-lock.json` (v1, v2, v3), `npm-shrinkwrap.json`, `yarn.lock` (Yarn 1 and Yarn 2+), `pnpm-lock.yaml` (v5, v6, v9) |
+| Python | `requirements*.txt` (exact `==` pins), `Pipfile.lock`, `poetry.lock`, `uv.lock` |
+| Go | `go.mod` (with `replace` directives) |
+| Rust | `Cargo.lock` |
+
+## Install
+
+With Go 1.26 or newer:
+
+```sh
+go install github.com/abdulbaset-ks/depdelta/cmd/depdelta@latest
+```
+
+Or build from a clone with `go build ./cmd/depdelta`.
+
+## Usage
+
+```sh
+# What did my uncommitted changes do? (compares with HEAD)
+depdelta
+
+# Everything a branch changes, compared with where it split from main
+depdelta --base main
+
+# Only one lockfile
+depdelta --base origin/main services/api/poetry.lock
+
+# Two files, or a file at any git revision
+depdelta old/package-lock.json package-lock.json
+depdelta HEAD~3:Cargo.lock Cargo.lock
+
+# Fail CI on high or critical vulnerabilities, or new install scripts
+depdelta --base origin/main --fail-on high,install-script
+
+# Markdown for a pull request, JSON for scripts
+depdelta --base main --format markdown --output report.md
+depdelta --base main --format json | jq '.summary'
+```
+
+With `--base`, depdelta compares against the **merge base**, like
+`git diff main...`, so changes that landed on `main` after your branch split
+off are not shown in reverse. Lockfiles under `node_modules/`, `vendor/` and
+`.venv/` are ignored.
+
+### Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--base REF` | `HEAD` | Revision to compare against. |
+| `--head REF` | work tree | Revision with the changes. |
+| `-f`, `--format` | `text` | `text`, `markdown` or `json`. |
+| `-o`, `--output FILE` | stdout | Write the report to a file. |
+| `--fail-on LIST` | `none` | Exit with status 1 on a severity and/or flags (see below). |
+| `--min-age AGE` | `7d` | Flag versions published more recently than this (`72h`, `14d`; `0` disables). |
+| `--offline` | | No network: list changes only. |
+| `--no-metadata` | | Skip license, age and deprecation checks (deps.dev). |
+| `--verbose` | | Also list vulnerabilities that were already present. |
+| `--type NAME` | | Lockfile type when the file name does not say (e.g. `--type requirements.txt`). |
+| `--color` | `auto` | `auto`, `always` or `never`. `NO_COLOR` is respected. |
+
+### Failing a build
+
+`--fail-on` takes a comma-separated list of **at most one severity** and any
+number of **flags**:
+
+- `any`, `low`, `moderate`, `high`, `critical`: fail on a vulnerability this
+  change *introduces* at or above that severity. Vulnerabilities whose severity
+  is unknown also fail, because unknown is not the same as harmless.
+- `install-script`: a new or updated npm package runs a script at install time.
+- `recent`: a new version was published within `--min-age`.
+- `license-changed`, `deprecated`, `major`: as named.
+
+Vulnerabilities that were already present before the change never fail the
+build: depdelta judges the change, not your whole dependency tree. Use a full
+scanner such as [osv-scanner](https://github.com/google/osv-scanner) for that.
+
+Exit codes: `0` passed, `1` the `--fail-on` policy was violated, `2` error.
+
+## GitHub Action
+
+```yaml
+# .github/workflows/dependencies.yml
+name: Dependency review
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write # to comment on the pull request
+
+jobs:
+  depdelta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: abdulbaset-ks/depdelta@main
+        with:
+          fail-on: high,install-script
+```
+
+The action compares the pull request with its base branch, posts the report as
+a comment (and updates that same comment on every push), and adds it to the
+job summary. If no lockfile changed, it stays quiet.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `fail-on` | `none` | Same as `--fail-on`. |
+| `min-age` | `7d` | Same as `--min-age`. |
+| `paths` | all changed | Lockfiles to check, separated by spaces or new lines. |
+| `comment` | `true` | Comment on the pull request. |
+| `base` / `head` | PR base / checkout | Revisions to compare. On `push` the base is the previous commit. |
+| `args` | | Extra flags, e.g. `--no-metadata`. |
+| `github-token` | `github.token` | Token for the comment. |
+
+Outputs: `failed` (`"true"` when the policy was violated) and `report` (path
+of the Markdown report).
+
+Notes:
+
+- The action builds depdelta from source with the Go already installed on
+  GitHub-hosted runners (Go downloads the toolchain it needs). It does not
+  change the Go version used by the rest of your job.
+- Pull requests from forks get a read-only token, so the comment cannot be
+  posted; the report is still in the job summary.
+- If you check out the pull request's head commit instead of the default
+  merge commit, use `fetch-depth: 0` so the merge base can be found.
+
+## How it works
+
+1. Each lockfile is parsed into the exact package versions it installs, before
+   and after the change.
+2. Versions that appeared or disappeared are sent in batches to the
+   [OSV.dev](https://osv.dev) API. Records for the same flaw (for example a
+   `GHSA-` and a `GO-` ID) are merged. A vulnerability is **introduced** when
+   it affects a new version but no version that was there before, and
+   **resolved** when the reverse is true. Severity comes from the advisory
+   database, or is computed from the CVSS v3 vector.
+3. License, publish date and deprecation come from
+   [deps.dev](https://deps.dev). Install scripts come from the npm lockfile
+   itself.
+
+Only package names and versions are sent to these services, never your code.
+`--offline` sends nothing.
+
+## Limits
+
+- `requirements.txt` lines without an exact `==` pin cannot be checked and are
+  reported as skipped. Pin your dependencies, for example with `pip-compile`
+  or `uv pip compile`.
+- Packages installed from git, URLs or local paths are skipped, with a note.
+- Install-script detection needs an npm v7+ `package-lock.json`.
+- `go.mod` is the source for Go. The `go` and `toolchain` lines are not checked
+  against standard library vulnerabilities.
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+To report a security problem in depdelta itself, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

@@ -384,8 +384,12 @@ func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format
 			return data, arg, nil
 		}
 		rev, path, isRev := strings.Cut(arg, ":")
-		if !errors.Is(err, fs.ErrNotExist) || !isRev || rev == "" || len(rev) == 1 {
+		if !errors.Is(err, fs.ErrNotExist) {
 			return nil, "", err
+		}
+		// A one-letter "revision" is a Windows drive letter.
+		if !isRev || rev == "" || len(rev) == 1 {
+			return nil, "", fmt.Errorf("%s: no such file", arg)
 		}
 		// REV:PATH, with PATH relative to the current directory.
 		if repo == nil {
