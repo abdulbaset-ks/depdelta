@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Upgrades are judged file by file, so code injected into a trusted package
+  is reported even when the package already had the same behavior elsewhere.
+- A patch release that adds a dependency that is not a well-known package is
+  suspicious.
+- New detections: reverse shells, code fetched from the network and run,
+  payloads loaded with `Module._compile`, droppers, XOR-decrypted payloads,
+  strings hidden as number lists, recon commands, aliased `subprocess`
+  imports, and files started by install scripts.
+- The Python code that runs on import is found from `top_level.txt` or the
+  package name.
+- More test folder names are skipped (`system_test`, `e2e`, `fuzz`, ...).
+
 ## 0.2.0 - 2026-12-13
 
 - Code inspection: new npm, PyPI and crates.io versions are downloaded,

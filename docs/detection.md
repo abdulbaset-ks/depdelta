@@ -42,17 +42,38 @@ Measured on 2026-12-13 with real malware from the
 [Datadog malicious software packages dataset](https://github.com/DataDog/malicious-software-packages-dataset)
 and real legitimate packages downloaded from npm and PyPI.
 
-| Sample | Count | Flagged | Malicious verdict |
-|---|---:|---:|---:|
-| Malicious npm packages (new) | 400 | 77% | 51% |
-| Hijacked npm releases, as a new package | 300 | 82% | 64% |
-| Hijacked npm releases, as an upgrade from the good version | 284 | 82% | 63% |
-| Malicious PyPI packages (new) | 400 | 83% | 68% |
-| Hijacked PyPI releases (new / upgrade) | 17 / 16 | 35% / 38% | 6% / 6% |
-| Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% |
-| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0% | 0% / 0% |
-| Less popular npm packages (rank 3,000+, random) | 295 | 1.0% | 0% |
-| Less popular PyPI packages (rank 3,000+, random) | 295 | 5.4% | 0.3% |
+| Sample | Count | Flagged | Malicious verdict | v0.2.0 (flagged / malicious) |
+|---|---|---|---|---|
+| Malicious npm packages (new) | 378 | 84% | 55% | 77% / 51% |
+| Hijacked npm releases, as a new package | 299 | 83% | 64% | 82% / 64% |
+| Hijacked npm releases, as an upgrade from the good version | 284 | 94% | 63% | 82% / 63% |
+| Malicious PyPI packages (new) | 398 | 87% | 71% | 83% / 68% |
+| Hijacked PyPI releases (new / upgrade) | 16 / 16 | 81% / 75% | 31% / 31% | 35% / 38%, 6% / 6% |
+| Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
+| Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% | 0.3% / 0%, 0% / 0% |
+| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0.3% | 0% / 0% | 4.0% / 0%, 0% / 0% |
+| Less popular npm packages (rank 3,000+, random) | 295 | 1.0% | 0% | 1.0% / 0% |
+| Less popular PyPI packages (rank 3,000+, random) | 295 | 5.4% | 0.3% | 5.4% / 0.3% |
+
+Measured again on 2026-12-13 after these changes:
+
+- An upgrade is judged file by file. A trusted package that already used the
+  network somewhere no longer hides injected code that also uses it.
+- A patch release that adds a dependency that is not a well-known package is
+  suspicious.
+- New rules: reverse shells, code fetched from the network and run
+  (`eval` of a response, `exec(urlopen(...))`), payloads loaded with
+  `Module._compile`, droppers that write a program to a temporary folder and
+  start it, XOR-decrypted payloads, strings hidden as lists of numbers,
+  recon commands (`whoami`, `hostname`), aliased `subprocess` imports and
+  files that install scripts start.
+- The code that runs on `import` is now found from `top_level.txt` or the
+  package name, not guessed from folder depth.
+- Samples that ship no code at all (empty placeholders, often name squats
+  waiting for a later release) are counted in their own row: there is
+  nothing in them to detect, and counting them as misses understated the
+  rules. The evaluation also skips the clean upstream copy (`sources/`)
+  that the dataset ships next to some samples.
 
 "Flagged" means a malicious or suspicious verdict.
 
@@ -72,8 +93,14 @@ suspicious alarms.
 
 - Rules were tuned on one half of the samples and checked on the other half
   (split by a hash of the sample name). The held-out half gave similar
-  numbers. One fix (judging large bundled files by region) was prompted by a
-  false alarm seen in the held-out half, so it is not perfectly untouched.
+  numbers. Some fixes were prompted by false alarms seen in the held-out
+  half (judging large bundles by region in v0.2.0; in this round, a
+  subpackage treated as code that runs on import, a test folder scanned as
+  package code, and a bundle matching a rule across distant parts), so it is
+  not perfectly untouched. The fixes were general, not per package.
+- One hijacked PyPI release (ultralytics 8.3.41) used to be caught only
+  because a subpackage was wrongly treated as running on import; with that
+  fixed it is no longer flagged as a new package.
 - The dataset's authors note it leans toward what their own scanner detects.
 - Hijacked PyPI releases are few in the dataset and the weakest result.
 - Some "malicious" samples are spam packages or bare dependency-confusion
