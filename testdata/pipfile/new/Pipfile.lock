@@ -1,0 +1,12 @@
+{
+    "_meta": {"hash": {"sha256": "y"}, "pipfile-spec": 6, "requires": {}, "sources": []},
+    "default": {
+        "urllib3": {"hashes": [], "version": "==2.2.2"},
+        "Jinja2": {"hashes": [], "version": "==3.1.4"},
+        "mylib": {"editable": true, "path": "."},
+        "tool": {"git": "https://github.com/example/tool.git", "ref": "abc123"}
+    },
+    "develop": {
+        "pytest": {"hashes": [], "version": "==8.3.3"}
+    }
+}

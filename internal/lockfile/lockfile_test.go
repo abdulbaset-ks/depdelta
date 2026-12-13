@@ -1,0 +1,276 @@
+package lockfile
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func parseFixture(t *testing.T, rel string) *Lockfile {
+	t.Helper()
+	path := filepath.Join("..", "..", "testdata", filepath.FromSlash(rel))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	format, ok := Detect(path)
+	if !ok {
+		t.Fatalf("Detect(%q) failed", path)
+	}
+	lf, err := Parse(path, format, data)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", path, err)
+	}
+	return lf
+}
+
+func ids(lf *Lockfile) []string {
+	out := make([]string, 0, len(lf.Packages))
+	for _, p := range lf.Packages {
+		out = append(out, p.Name+"@"+p.Version)
+	}
+	return out
+}
+
+func find(lf *Lockfile, name, version string) *Package {
+	for i := range lf.Packages {
+		if lf.Packages[i].Name == name && lf.Packages[i].Version == version {
+			return &lf.Packages[i]
+		}
+	}
+	return nil
+}
+
+// The same dependency tree, written by yarn 1, yarn 4 and pnpm 7, 8 and 9.
+var jsTree = []string{
+	"@babel/code-frame@7.22.13",
+	"@babel/helper-validator-identifier@7.29.17",
+	"@babel/highlight@7.25.9",
+	"ansi-styles@3.2.1",
+	"chalk@2.4.2",
+	"color-convert@1.9.3",
+	"color-name@1.1.3",
+	"escape-string-regexp@1.0.5",
+	"has-flag@3.0.0",
+	"js-tokens@4.0.0",
+	"lodash@4.17.21",
+	"lru-cache@6.0.0",
+	"picocolors@1.1.1",
+	"semver@7.5.1",
+	"supports-color@5.5.0",
+	"yallist@4.0.0",
+}
+
+func TestJavaScriptLockfilesAgree(t *testing.T) {
+	for _, f := range []string{
+		"yarn-classic/new/yarn.lock",
+		"yarn-berry/new/yarn.lock",
+		"pnpm-v9/new/pnpm-lock.yaml",
+		"pnpm-v6/pnpm-lock.yaml",
+		"pnpm-v5/pnpm-lock.yaml",
+	} {
+		t.Run(f, func(t *testing.T) {
+			lf := parseFixture(t, f)
+			if lf.Ecosystem != Npm {
+				t.Errorf("ecosystem = %s", lf.Ecosystem)
+			}
+			if got := ids(lf); !reflect.DeepEqual(got, jsTree) {
+				t.Errorf("packages =\n%v\nwant\n%v", got, jsTree)
+			}
+			if len(lf.Warnings) != 0 {
+				t.Errorf("unexpected warnings: %v", lf.Warnings)
+			}
+		})
+	}
+}
+
+func TestNpmV3(t *testing.T) {
+	lf := parseFixture(t, "npm/new/package-lock.json")
+	if len(lf.Packages) != 79 {
+		t.Errorf("got %d packages, want 79", len(lf.Packages))
+	}
+	esb := find(lf, "esbuild", "0.19.0")
+	if esb == nil || !esb.InstallScript || esb.License != "MIT" {
+		t.Errorf("esbuild = %+v, want install script and MIT license", esb)
+	}
+	if p := find(lf, "string-width", "4.2.3"); p == nil {
+		t.Error("aliased string-width-cjs should resolve to string-width@4.2.3")
+	}
+	if p := find(lf, "string-width-cjs", "4.2.3"); p != nil {
+		t.Error("alias name must not be reported")
+	}
+	if p := find(lf, "express", "4.17.1"); p == nil || p.InstallScript {
+		t.Errorf("express = %+v", p)
+	}
+}
+
+func TestNpmV1(t *testing.T) {
+	lf := parseFixture(t, "npm-v1/package-lock.json")
+	want := []string{"lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}
+	if got := ids(lf); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if len(lf.Warnings) != 1 || !strings.Contains(lf.Warnings[0], "2 packages") {
+		t.Errorf("warnings = %v", lf.Warnings)
+	}
+}
+
+func TestPython(t *testing.T) {
+	cases := []struct {
+		file     string
+		want     []string
+		warnings int
+	}{
+		{"requirements/new/requirements.txt", []string{"django@4.2.17", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 2},
+		{"requirements/old/requirements.txt", []string{"django@3.2.10", "pyyaml@5.3.1", "requests@2.25.0"}, 2},
+		{"pipfile/new/Pipfile.lock", []string{"jinja2@3.1.4", "pytest@8.3.3", "urllib3@2.2.2"}, 1},
+		{"poetry/new/poetry.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3"}, 0},
+		{"uv/new/uv.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "idna@3.22", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3", "urllib3@2.8.0"}, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			lf := parseFixture(t, c.file)
+			if lf.Ecosystem != PyPI {
+				t.Errorf("ecosystem = %s", lf.Ecosystem)
+			}
+			if got := ids(lf); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+			if len(lf.Warnings) != c.warnings {
+				t.Errorf("warnings = %v, want %d", lf.Warnings, c.warnings)
+			}
+		})
+	}
+}
+
+func TestGoMod(t *testing.T) {
+	lf := parseFixture(t, "gomod/new/go.mod")
+	want := []string{"github.com/exact/name@v1.0.1", "github.com/gin-gonic/gin@v1.9.1", "golang.org/x/net@v0.33.0", "golang.org/x/text@v0.21.0"}
+	if got := ids(lf); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if len(lf.Warnings) != 1 {
+		t.Errorf("warnings = %v", lf.Warnings)
+	}
+}
+
+func TestCargo(t *testing.T) {
+	lf := parseFixture(t, "cargo/new/Cargo.lock")
+	want := []string{"smallvec@1.13.2", "time@0.3.36"}
+	if got := ids(lf); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if len(lf.Warnings) != 1 {
+		t.Errorf("warnings = %v", lf.Warnings)
+	}
+}
+
+func TestDetect(t *testing.T) {
+	cases := map[string]Format{
+		"package-lock.json":             FormatNpm,
+		"a/b/npm-shrinkwrap.json":       FormatNpm,
+		"web/yarn.lock":                 FormatYarn,
+		"pnpm-lock.yaml":                FormatPnpm,
+		"requirements.txt":              FormatRequirements,
+		"requirements/dev.txt":          "",
+		"dev-requirements.txt":          FormatRequirements,
+		"requirements-test.TXT":         FormatRequirements,
+		"Pipfile.lock":                  FormatPipfile,
+		"poetry.lock":                   FormatPoetry,
+		"uv.lock":                       FormatUv,
+		"svc/go.mod":                    FormatGoMod,
+		"go.sum":                        "",
+		"Cargo.lock":                    FormatCargo,
+		"package.json":                  "",
+		`C:\repo\web\package-lock.json`: FormatNpm,
+	}
+	for path, want := range cases {
+		got, ok := Detect(path)
+		if got != want || ok != (want != "") {
+			t.Errorf("Detect(%q) = %q, %v; want %q", path, got, ok, want)
+		}
+	}
+}
+
+func TestParseEmpty(t *testing.T) {
+	for _, f := range Formats() {
+		lf, err := Parse("x", Format(f), nil)
+		if err != nil || len(lf.Packages) != 0 {
+			t.Errorf("%s: empty input gave %v, %v", f, lf, err)
+		}
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	bad := map[Format]string{
+		FormatNpm:     "{not json",
+		FormatPnpm:    "packages: [unclosed",
+		FormatPoetry:  "[[package]\nname=",
+		FormatCargo:   "[[package]\nname=",
+		FormatUv:      "[[package]\nname=",
+		FormatGoMod:   "module x\nrequire (\n\tfoo",
+		FormatPipfile: "[]",
+		FormatYarn:    "lodash@^4:\n  version \"4.17.21\"\ngarbage line\n",
+	}
+	for f, data := range bad {
+		if _, err := Parse("x", f, []byte(data)); err == nil {
+			t.Errorf("%s: expected an error", f)
+		}
+	}
+}
+
+func TestCRLF(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "yarn-classic", "new", "yarn.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlf := strings.ReplaceAll(string(data), "\n", "\r\n")
+	lf, err := Parse("yarn.lock", FormatYarn, []byte(crlf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(lf); !reflect.DeepEqual(got, jsTree) {
+		t.Errorf("CRLF yarn.lock parsed differently: %v", got)
+	}
+	req := "Django==4.2.17\r\nrequests==2.32.3 \\\r\n    --hash=sha256:x\r\n"
+	lf, err = Parse("requirements.txt", FormatRequirements, []byte(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(lf); !reflect.DeepEqual(got, []string{"django@4.2.17", "requests@2.32.3"}) {
+		t.Errorf("CRLF requirements parsed as %v", got)
+	}
+}
+
+func TestPnpmKey(t *testing.T) {
+	cases := map[string][2]string{
+		"/lodash/4.17.21":                                {"lodash", "4.17.21"},
+		"/@babel/core/7.0.0":                             {"@babel/core", "7.0.0"},
+		"/@babel/plugin-x/7.1.0_@babel+core@7.0.0":       {"@babel/plugin-x", "7.1.0"},
+		"/react-dom/18.2.0_react@18.2.0":                 {"react-dom", "18.2.0"},
+		"/lodash@4.17.21":                                {"lodash", "4.17.21"},
+		"/@types/node@20.1.0(typescript@5.0.0)":          {"@types/node", "20.1.0"},
+		"@scope/pkg@1.0.0-beta.1":                        {"@scope/pkg", "1.0.0-beta.1"},
+		"left-pad@1.3.0":                                 {"left-pad", "1.3.0"},
+		"pkg@https://codeload.github.com/x/y/tar.gz/abc": {"", ""},
+		"pkg@file:../pkg":                                {"", ""},
+	}
+	for key, want := range cases {
+		n, v := parsePnpmKey(key)
+		if n != want[0] || v != want[1] {
+			t.Errorf("parsePnpmKey(%q) = %q, %q; want %q, %q", key, n, v, want[0], want[1])
+		}
+	}
+}
+
+func TestNormalizePyPI(t *testing.T) {
+	for in, want := range map[string]string{
+		"Django": "django", "zope.interface": "zope-interface", "Foo__Bar": "foo-bar", "a-_.b": "a-b",
+	} {
+		if got := normalizePyPI(in); got != want {
+			t.Errorf("normalizePyPI(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

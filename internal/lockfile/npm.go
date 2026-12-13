@@ -1,0 +1,313 @@
+package lockfile
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// ---- package-lock.json / npm-shrinkwrap.json ----
+
+type npmLock struct {
+	LockfileVersion int                 `json:"lockfileVersion"`
+	Packages        map[string]npmPkg   `json:"packages"`
+	Dependencies    map[string]npmDepV1 `json:"dependencies"`
+}
+
+type npmPkg struct {
+	Name             string          `json:"name"`
+	Version          string          `json:"version"`
+	License          json.RawMessage `json:"license"`
+	Link             bool            `json:"link"`
+	HasInstallScript bool            `json:"hasInstallScript"`
+}
+
+type npmDepV1 struct {
+	Version      string              `json:"version"`
+	Dependencies map[string]npmDepV1 `json:"dependencies"`
+}
+
+func parseNpm(data []byte) ([]Package, []string, error) {
+	var lock npmLock
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return nil, nil, fmt.Errorf("invalid package-lock JSON: %w", err)
+	}
+	var pkgs []Package
+	skipped := 0
+	if len(lock.Packages) > 0 {
+		// lockfileVersion 2 and 3: flat "packages" map keyed by install path.
+		for key, p := range lock.Packages {
+			idx := strings.LastIndex(key, "node_modules/")
+			if key == "" || idx < 0 || p.Link {
+				continue // project root, workspace member or symlink
+			}
+			name := key[idx+len("node_modules/"):]
+			if p.Name != "" {
+				name = p.Name // aliased install ("foo": "npm:bar@1")
+			}
+			if p.Version == "" || !looksLikeVersion(p.Version) {
+				skipped++
+				continue
+			}
+			pkgs = append(pkgs, Package{
+				Name:          name,
+				Version:       p.Version,
+				License:       npmLicense(p.License),
+				InstallScript: p.HasInstallScript,
+			})
+		}
+	} else {
+		// lockfileVersion 1: nested "dependencies".
+		var walk func(map[string]npmDepV1)
+		walk = func(deps map[string]npmDepV1) {
+			for name, d := range deps {
+				n, v := name, d.Version
+				if rest, ok := strings.CutPrefix(v, "npm:"); ok {
+					if at := strings.LastIndex(rest, "@"); at > 0 {
+						n, v = rest[:at], rest[at+1:]
+					}
+				}
+				if looksLikeVersion(v) {
+					pkgs = append(pkgs, Package{Name: n, Version: v})
+				} else {
+					skipped++
+				}
+				walk(d.Dependencies)
+			}
+		}
+		walk(lock.Dependencies)
+	}
+	var warnings []string
+	if skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s not installed from the registry (git, file or URL)", plural(skipped, "package")))
+	}
+	return pkgs, warnings, nil
+}
+
+func npmLicense(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Type
+	}
+	return ""
+}
+
+// looksLikeVersion reports whether v starts like a registry version number
+// rather than a git URL, tarball URL or file path.
+func looksLikeVersion(v string) bool {
+	v = strings.TrimPrefix(v, "v")
+	return v != "" && v[0] >= '0' && v[0] <= '9' && !strings.ContainsAny(v, "/:")
+}
+
+// ---- yarn.lock (classic v1 and berry v2+) ----
+
+func parseYarn(data []byte) ([]Package, []string, error) {
+	for _, l := range lines(data) {
+		if strings.HasPrefix(l, "__metadata:") {
+			return parseYarnBerry(data)
+		}
+	}
+	return parseYarnClassic(data)
+}
+
+// splitNpmSpec splits "name@range" (name may be scoped) into its parts.
+func splitNpmSpec(spec string) (name, rng string, ok bool) {
+	if len(spec) < 2 {
+		return "", "", false
+	}
+	at := strings.Index(spec[1:], "@")
+	if at < 0 {
+		return spec, "", true
+	}
+	return spec[:at+1], spec[at+2:], true
+}
+
+func parseYarnClassic(data []byte) ([]Package, []string, error) {
+	var pkgs []Package
+	name := ""
+	local := false
+	skipped := 0
+	for i, raw := range lines(data) {
+		if strings.TrimSpace(raw) == "" || strings.HasPrefix(raw, "#") {
+			continue
+		}
+		if !strings.HasPrefix(raw, " ") {
+			if !strings.HasSuffix(raw, ":") {
+				return nil, nil, fmt.Errorf("line %d: unexpected content %q", i+1, raw)
+			}
+			first := strings.SplitN(strings.TrimSuffix(raw, ":"), ",", 2)[0]
+			first = strings.Trim(strings.TrimSpace(first), `"`)
+			n, rng, ok := splitNpmSpec(first)
+			if !ok {
+				return nil, nil, fmt.Errorf("line %d: cannot read package name from %q", i+1, raw)
+			}
+			if real, ok := strings.CutPrefix(rng, "npm:"); ok {
+				// alias: "alias@npm:real@^1"
+				if rn, _, ok := splitNpmSpec(real); ok && strings.Contains(real[1:], "@") {
+					n = rn
+				}
+			}
+			name = n
+			local = hasAnyPrefix(rng, "file:", "link:", "portal:", "workspace:")
+			continue
+		}
+		t := strings.TrimSpace(raw)
+		if !strings.HasPrefix(raw, "  ") || strings.HasPrefix(raw, "   ") || !strings.HasPrefix(t, "version ") {
+			continue
+		}
+		v := strings.Trim(strings.TrimSpace(strings.TrimPrefix(t, "version ")), `"`)
+		if name == "" {
+			continue
+		}
+		if local || !looksLikeVersion(v) {
+			skipped++
+		} else {
+			pkgs = append(pkgs, Package{Name: name, Version: v})
+		}
+		name = ""
+	}
+	var warnings []string
+	if skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s not installed from the registry", plural(skipped, "entry")))
+	}
+	return pkgs, warnings, nil
+}
+
+type yarnBerryEntry struct {
+	Version    string `yaml:"version"`
+	Resolution string `yaml:"resolution"`
+}
+
+func parseYarnBerry(data []byte) ([]Package, []string, error) {
+	var doc map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, fmt.Errorf("invalid yarn.lock: %w", err)
+	}
+	var pkgs []Package
+	skipped := 0
+	for key, node := range doc {
+		if key == "__metadata" {
+			continue
+		}
+		var e yarnBerryEntry
+		if err := node.Decode(&e); err != nil {
+			return nil, nil, fmt.Errorf("entry %q: %w", key, err)
+		}
+		i := strings.Index(e.Resolution, "@npm:")
+		if i <= 0 {
+			if !strings.Contains(e.Resolution, "@workspace:") {
+				skipped++ // patch, git, file or link
+			}
+			continue
+		}
+		name := e.Resolution[:i]
+		version := e.Resolution[i+len("@npm:"):]
+		if version == "" {
+			version = e.Version
+		}
+		pkgs = append(pkgs, Package{Name: name, Version: version})
+	}
+	var warnings []string
+	if skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s not resolved from the npm registry", plural(skipped, "entry")))
+	}
+	return pkgs, warnings, nil
+}
+
+// ---- pnpm-lock.yaml (lockfile v5, v6 and v9) ----
+
+type pnpmLock struct {
+	Packages map[string]struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	} `yaml:"packages"`
+}
+
+func parsePnpm(data []byte) ([]Package, []string, error) {
+	var lock pnpmLock
+	if err := yaml.Unmarshal(data, &lock); err != nil {
+		return nil, nil, fmt.Errorf("invalid pnpm-lock.yaml: %w", err)
+	}
+	keys := make([]string, 0, len(lock.Packages))
+	for k := range lock.Packages {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var pkgs []Package
+	skipped := 0
+	for _, k := range keys {
+		e := lock.Packages[k]
+		name, version := parsePnpmKey(k)
+		if e.Name != "" && e.Version != "" {
+			name, version = e.Name, e.Version
+		}
+		if name == "" || !looksLikeVersion(version) {
+			skipped++
+			continue
+		}
+		pkgs = append(pkgs, Package{Name: name, Version: version})
+	}
+	var warnings []string
+	if skipped > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s not resolved from the npm registry", plural(skipped, "entry")))
+	}
+	return pkgs, warnings, nil
+}
+
+// parsePnpmKey reads a package key in any pnpm lockfile version:
+//
+//	v5: /name/1.2.3, /@scope/name/1.2.3_peer@1.0.0
+//	v6: /name@1.2.3, /@scope/name@1.2.3(peer@1.0.0)
+//	v9: name@1.2.3, @scope/name@1.2.3
+func parsePnpmKey(key string) (name, version string) {
+	k := strings.TrimPrefix(key, "/")
+	if i := strings.Index(k, "("); i >= 0 {
+		k = k[:i]
+	}
+	// v5 form: the version is its own path segment.
+	parts := strings.Split(k, "/")
+	verIdx := 1
+	if strings.HasPrefix(k, "@") {
+		verIdx = 2
+	}
+	if len(parts) == verIdx+1 && startsWithDigit(parts[verIdx]) {
+		v := parts[verIdx]
+		if i := strings.Index(v, "_"); i >= 0 {
+			v = v[:i]
+		}
+		return strings.Join(parts[:verIdx], "/"), v
+	}
+	// v6 and v9 form: name@version.
+	at := strings.LastIndex(k, "@")
+	if at <= 0 {
+		return "", ""
+	}
+	n, v := k[:at], k[at+1:]
+	if strings.ContainsAny(v, "/:") {
+		return "", "" // URL, git or file dependency
+	}
+	return n, v
+}
+
+func startsWithDigit(s string) bool { return s != "" && s[0] >= '0' && s[0] <= '9' }
+
+func hasAnyPrefix(s string, prefixes ...string) bool {
+	for _, p := range prefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
