@@ -29,7 +29,7 @@ func Markdown(w io.Writer, d Data) error {
 			break
 		}
 	}
-	_, err := io.WriteString(w, out)
+	_, err := io.WriteString(w, cutMarkdown(out, maxMarkdown))
 	return err
 }
 
@@ -106,7 +106,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 	writeFixes(b, d, rowLimit)
 
 	for _, f := range r.Files {
-		fmt.Fprintf(b, "#### %s (%s)\n\n", code(f.Path), f.Ecosystem)
+		fmt.Fprintf(b, "#### %s (%s)\n\n", code(shortLine(f.Path, maxSource)), f.Ecosystem)
 		if len(f.Changes) == 0 {
 			b.WriteString("No dependency changes.\n\n")
 		} else {
@@ -121,7 +121,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 					fmt.Fprintf(b, "| | *…and %d more* | | | |\n", len(f.Changes)-i)
 					break
 				}
-				fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", kindIcon[c.Kind], mdPackage(c), esc(versions(c)), esc(c.License), esc(changeNotes(c, d)))
+				fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", kindIcon[c.Kind], mdPackage(c), mdVersions(c), cell(c.License, maxSource), cell(changeNotes(c, d), maxNote))
 			}
 			b.WriteString("\n</details>\n\n")
 		}
@@ -160,17 +160,17 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 		for _, c := range f.Changes {
 			pkg := mdPackage(c)
 			if len(d.Result.Files) > 1 {
-				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
+				pkg += "<br><sub>" + cell(f.Path, maxSource) + "</sub>"
 			}
 			for _, v := range c.Introduced {
 				sev := v.Severity.String()
-				finding := fmt.Sprintf("%s **%s** [%s](%s): %s · %s", severityIcon[sev], sev, esc(v.ID), v.URL, esc(vulnTitle(v)), esc(fixedNote(v)))
+				finding := fmt.Sprintf("%s **%s** [%s](%s): %s · %s", severityIcon[sev], sev, esc(v.ID), v.URL, cell(vulnTitle(v), maxNote), cell(fixedNote(v), maxNote))
 				rank := 10 + int(v.Severity)
 				if d.uncounted(c) {
 					finding += "<br><sub>" + esc(uncountedNote) + "</sub>"
 					rank = 1 // below the findings that count, above plain warnings
 				}
-				rows = append(rows, row{pkg, esc(versions(c)), finding, rank})
+				rows = append(rows, row{pkg, mdVersions(c), finding, rank})
 			}
 			for _, fl := range otherFlags(c) {
 				if fl == analyze.FlagMajor {
@@ -187,7 +187,7 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 				case analyze.FlagSuspicious:
 					rank = 5
 				}
-				finding := icon + esc(flagNote(c, fl, d.Now))
+				finding := icon + cell(flagNote(c, fl, d.Now), maxNote)
 				if fl == analyze.FlagMalicious {
 					finding = strings.Replace(finding, ":", ":**", 1)
 					if !strings.Contains(finding, ":**") {
@@ -199,7 +199,7 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 						finding += "<br><sub>" + code(shortLine(e, 120)) + "</sub>"
 					}
 				}
-				rows = append(rows, row{pkg, esc(versions(c)), finding, rank})
+				rows = append(rows, row{pkg, mdVersions(c), finding, rank})
 			}
 		}
 	}
@@ -236,7 +236,7 @@ func writeIgnored(b *strings.Builder, r *analyze.Result, s Summary, rowLimit int
 			fmt.Fprintf(b, "> - *…and %d more*\n", len(r.Ignored)-n)
 			break
 		}
-		fmt.Fprintf(b, "> - %s: %s\n", esc(ignoredWhat(i)), esc(ignoredWhy(i)))
+		fmt.Fprintf(b, "> - %s: %s\n", cell(ignoredWhat(i), maxSource), cell(ignoredWhy(i), maxSource))
 	}
 	b.WriteString("\n")
 }
@@ -256,9 +256,9 @@ func writeFixes(b *strings.Builder, d Data, rowLimit int) {
 			}
 			pkg := mdPackage(c)
 			if len(d.Result.Files) > 1 {
-				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
+				pkg += "<br><sub>" + cell(f.Path, maxSource) + "</sub>"
 			}
-			target := "**" + esc(r.Version) + "**"
+			target := "**" + cell(r.Version, maxSource) + "**"
 			if n := len(r.Fixes) + len(r.Unfixed); n > 1 {
 				target += fmt.Sprintf(" (fixes %d of %d)", len(r.Fixes), n)
 			}
@@ -267,19 +267,19 @@ func writeFixes(b *strings.Builder, d Data, rowLimit int) {
 			}
 			how := "—"
 			if r.Command != "" {
-				how = code(r.Command)
+				how = code(shortLine(r.Command, maxSource))
 			}
 			var notes []string
 			if w := unfixedNote(c); w != "" {
-				notes = append(notes, esc(w))
+				notes = append(notes, cell(w, maxNote))
 			}
 			if r.Hint != "" {
-				notes = append(notes, esc(r.Hint))
+				notes = append(notes, cell(r.Hint, maxNote))
 			}
 			if len(notes) > 0 {
 				how += "<br><sub>" + strings.Join(notes, " · ") + "</sub>"
 			}
-			row := fmt.Sprintf("| %s | %s | %s | %s |", pkg, esc(versions(c)), target, how)
+			row := fmt.Sprintf("| %s | %s | %s | %s |", pkg, mdVersions(c), target, how)
 			if len(c.Introduced) > 0 {
 				now = append(now, row)
 			} else {
@@ -313,9 +313,53 @@ func writeFixes(b *strings.Builder, d Data, rowLimit int) {
 // changes.
 func mdPackage(c analyze.Change) string {
 	if c.Dev {
-		return code(c.Name) + " <sub>dev</sub>"
+		return code(shortLine(c.Name, maxSource)) + " <sub>dev</sub>"
 	}
-	return code(c.Name)
+	return code(shortLine(c.Name, maxSource))
+}
+
+// maxNote bounds the length of a note or finding in a table cell.
+const maxNote = 500
+
+// cell shortens untrusted text to n characters and escapes it for a table
+// cell.
+func cell(s string, n int) string {
+	return esc(shortLine(s, n))
+}
+
+// mdVersions renders the version transition of a change for a table cell.
+// Each side is shortened, since a non-registry version is a URL or path
+// of any length.
+func mdVersions(c analyze.Change) string {
+	if len(c.From) > 0 {
+		c.From = []string{shortLine(strings.Join(c.From, ", "), maxSource)}
+	}
+	if len(c.To) > 0 {
+		c.To = []string{shortLine(strings.Join(c.To, ", "), maxSource)}
+	}
+	return esc(versions(c))
+}
+
+// cutNote ends a report that cutMarkdown had to shorten.
+const cutNote = "> [!WARNING]\n> This report was too long for a comment and was cut short. Run depdelta with `--format json` or `--format text` for the full report.\n"
+
+// cutMarkdown is the last resort when a report is still over n bytes with
+// the fewest rows: it cuts at a line boundary, closes any open details
+// section and adds a note.
+func cutMarkdown(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for {
+		s = s[:strings.LastIndexByte(s, '\n')+1]
+		open := max(strings.Count(s, "<details")-strings.Count(s, "</details>"), 0)
+		tail := strings.Repeat("\n</details>\n", open) + "\n" + cutNote
+		if len(s)+len(tail) <= n {
+			return s + tail
+		}
+		s = s[:len(s)-1] // drop the last line too
+	}
 }
 
 func changeNotes(c analyze.Change, d Data) string {
