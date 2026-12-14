@@ -145,7 +145,7 @@ func cleanURL(raw string) string {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return prefix + raw
+		return prefix + redactURL(raw)
 	}
 	u.User = nil
 	if u.RawQuery != "" {
@@ -160,17 +160,102 @@ func cleanURL(raw string) string {
 	return prefix + u.String()
 }
 
+// unparsableURL stands in for a URL that cannot be cleaned safely.
+const unparsableURL = "<unparsable URL>"
+
+// redactURL cleans a URL that url.Parse rejects, by hand: it drops the
+// user name and password, the query and the fragment. When it cannot tell
+// where the host is, it returns a placeholder rather than risk showing a
+// secret.
+func redactURL(raw string) string {
+	scheme, host, rest, ok := splitURL(raw)
+	if ok && !strings.Contains(raw[:len(raw)-len(rest)], "@") {
+		// Without a user name, "host:x" with x not a port may be
+		// "user:password" cut short at a "#" or "/" in the password.
+		if i := strings.LastIndex(host, ":"); i >= 0 && !strings.HasSuffix(host[:i], "]") && strings.Trim(host[i+1:], "0123456789") != "" {
+			ok = false
+		}
+	}
+	if !ok {
+		if i := strings.Index(raw, "://"); i > 0 && validScheme(raw[:i]) {
+			return raw[:i] + "://" + unparsableURL
+		}
+		return unparsableURL
+	}
+	rest, _, _ = strings.Cut(rest, "#")
+	rest, _, _ = strings.Cut(rest, "?")
+	return scheme + "://" + host + rest
+}
+
+// splitURL finds the scheme, the host (with any port) and the rest of a
+// URL without url.Parse, dropping a user name and password. ok is false
+// when the host cannot be told apart from a password, as when an "@"
+// follows a "/", "?" or "#".
+func splitURL(raw string) (scheme, host, rest string, ok bool) {
+	i := strings.Index(raw, "://")
+	if i <= 0 || !validScheme(raw[:i]) {
+		return "", "", "", false
+	}
+	scheme, after := raw[:i], raw[i+3:]
+	end := strings.IndexAny(after, "/?#")
+	if end < 0 {
+		end = len(after)
+	}
+	if strings.Contains(after[end:], "@") && !strings.Contains(after[:end], "@") {
+		// "user:pa/ss@host" or "host/@scope/x": no way to know.
+		return "", "", "", false
+	}
+	authority := after[:end]
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		authority = authority[at+1:]
+	}
+	if hostName(authority) == "" {
+		return "", "", "", false
+	}
+	return scheme, authority, after[end:], true
+}
+
+// hostName returns the lower-case host of an authority ("host:port",
+// "[::1]:80"), or "" when it holds characters no host name has.
+func hostName(authority string) string {
+	h := authority
+	if strings.HasPrefix(h, "[") {
+		end := strings.Index(h, "]")
+		if end < 0 {
+			return ""
+		}
+		h = h[1:end]
+		if strings.Trim(h, "0123456789abcdefABCDEF:.") != "" {
+			return ""
+		}
+		return strings.ToLower(h)
+	}
+	h, _, _ = strings.Cut(h, ":")
+	if h == "" || strings.Trim(strings.ToLower(h), "abcdefghijklmnopqrstuvwxyz0123456789.-_") != "" {
+		return ""
+	}
+	return strings.ToLower(h)
+}
+
+func validScheme(s string) bool {
+	return s != "" && strings.Trim(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz0123456789+-.") == ""
+}
+
 // SourceHost returns the host a non-registry source downloads from, or ""
 // for a local file or directory.
 func SourceHost(source string) string {
 	if source == "" || strings.HasPrefix(source, "file:") || strings.HasPrefix(source, "path:") {
 		return ""
 	}
-	u, err := url.Parse(strings.TrimPrefix(source, "git+"))
-	if err != nil {
-		return ""
+	raw := strings.TrimPrefix(source, "git+")
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return strings.ToLower(u.Hostname())
 	}
-	return strings.ToLower(u.Hostname())
+	// A URL url.Parse rejects can still name its host.
+	if _, host, _, ok := splitURL(raw); ok {
+		return hostName(host)
+	}
+	return ""
 }
 
 // SourcePath returns the path of a non-registry source within its host,
@@ -188,6 +273,69 @@ func SourcePath(source string) string {
 	}
 	// Clean, so "acme/../other" cannot pass for a path under acme.
 	return strings.TrimSuffix(strings.Trim(path.Clean("/"+u.Path), "/"), ".git")
+}
+
+// SourceSegments splits the path of a source into its segments, for
+// matching against allow entries: "acme", "tool" for
+// git+https://github.com/acme/tool.git, and "vendor", "x.tgz" for
+// file:vendor/x.tgz. An absolute local path starts with an empty segment.
+// ok is false when the path could point somewhere other than it reads:
+// "." or ".." segments (other than leading ".." in a local path), or an
+// encoded "/" or "\" (%2F, %5C) that a server may decode later.
+func SourceSegments(source string) (segs []string, ok bool) {
+	for _, prefix := range []string{"file:", "path:"} {
+		if p, found := strings.CutPrefix(source, prefix); found {
+			return LocalSegments(p)
+		}
+	}
+	u, err := url.Parse(strings.TrimPrefix(source, "git+"))
+	if err != nil || u.Host == "" {
+		return nil, false
+	}
+	for _, s := range strings.Split(u.EscapedPath(), "/") {
+		if s == "" {
+			continue
+		}
+		d, err := url.PathUnescape(s)
+		if err != nil || d == "." || d == ".." || strings.ContainsAny(d, `/\`) {
+			return nil, false
+		}
+		segs = append(segs, d)
+	}
+	if n := len(segs); n > 0 {
+		segs[n-1] = strings.TrimSuffix(segs[n-1], ".git")
+		if segs[n-1] == "" {
+			segs = segs[:n-1]
+		}
+	}
+	return segs, true
+}
+
+// LocalSegments splits a path on disk into its segments, with "/" or "\"
+// as separators. An absolute path (/x, C:/x, \\server\share) starts with
+// an empty segment, so it never lines up with a relative one. A leading
+// "./" is dropped. ok is false for "." or ".." segments after the start,
+// which could lead out of the folder the path seems to be in.
+func LocalSegments(p string) (segs []string, ok bool) {
+	p = strings.ReplaceAll(p, `\`, "/")
+	abs := strings.HasPrefix(p, "/") || (len(p) > 1 && p[1] == ':')
+	if abs {
+		segs = append(segs, "")
+	}
+	leading := !abs
+	for _, s := range strings.Split(p, "/") {
+		switch {
+		case s == "", s == "." && leading:
+			continue
+		case s == ".." && leading:
+		case s == "." || s == "..":
+			return nil, false
+		default:
+			leading = false
+		}
+		segs = append(segs, s)
+	}
+	return segs, true
 }
 
 // IsLocalSource reports whether a source is a file or directory on disk.

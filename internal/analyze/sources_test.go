@@ -136,7 +136,8 @@ func TestApplySourcePolicy(t *testing.T) {
 		}
 		return p
 	}
-	sp := SourcePolicy{Allow: []SourcePattern{pat("github.com/acme/*"), pat("*.internal.example"), pat("path:../shared")}}
+	sp := SourcePolicy{Allow: []SourcePattern{pat("github.com/acme/*"), pat("*.internal.example"), pat("path:../shared"),
+		pat("file:vendor/"), pat("path:libs"), pat("file:/opt/archives")}}
 	cases := []struct {
 		source string
 		want   bool
@@ -153,6 +154,29 @@ func TestApplySourcePolicy(t *testing.T) {
 		{"path:../shared/sub", true},
 		{"path:../shared/../../etc", false},
 		{"file:../shared/x.tgz", false}, // path: covers folders, not archives
+		// Dot segments and encoded slashes may lead elsewhere once a server
+		// decodes them: never allowed, not even when they clean to an
+		// allowed path.
+		{"git+https://github.com/evil/x/..%2F..%2Facme/tool.git#0123456", false},
+		{"git+https://github.com/evil/..%2Facme.git#0123456", false},
+		{"https://github.com/evil%2F..%2Facme/x.tgz", false},
+		{"https://github.com/acme%2Ftool/x.tgz", false},
+		{"https://github.com/acme%5C..%5Cevil/x.tgz", false},
+		{"https://github.com/acme/./x.tgz", false},
+		{"https://npm.internal.example/a/../x.tgz", false},
+		{"https://github.com/acme/tool%20x/x.tgz", true}, // other escapes are fine
+		{"path:./libs/x", true},
+		{"path:libs/./x", false},
+		{"path:libs/../../x", false},
+		// A relative pattern covers folders in the repository, not the
+		// same names at the root of the machine, and the other way round.
+		{"file:vendor/x.tgz", true},
+		{"file:/vendor/evil.tgz", false},
+		{"file:C:/vendor/evil.tgz", false},
+		{`file:\\server\vendor\evil.tgz`, false},
+		{"path:/libs/evil", false},
+		{"file:/opt/archives/x.tgz", true},
+		{"file:opt/archives/x.tgz", false},
 	}
 	for _, c := range cases {
 		if got := sp.Allows(c.source); got != c.want {
@@ -242,5 +266,45 @@ func TestComposerPluginIsInstallScript(t *testing.T) {
 		if c.HasFlag(FlagInstallScript) != want {
 			t.Errorf("%s: install-script flagged %v, want %v", c.Name, c.HasFlag(FlagInstallScript), want)
 		}
+	}
+}
+
+// A name added both from the registry and from somewhere else is still
+// checked against the typosquat list: the registry copy is what imitates a
+// popular package, and allowing the other copy's source must not hide it.
+func TestTyposquatCheckedNextToNonRegistryCopy(t *testing.T) {
+	reg := p("lodahs", "1.0.0")
+	vendored := lockfile.Package{Name: "lodahs", Version: "file:vendor/lodahs-1.0.0.tgz", Source: "file:vendor/lodahs-1.0.0.tgz"}
+	res, err := Run(context.Background(), []Input{{Before: npm("package-lock.json"), After: npm("package-lock.json", reg, vendored)}},
+		Options{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allow, err := ParseSourcePattern("file:vendor/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.ApplySourcePolicy(SourcePolicy{Allow: []SourcePattern{allow}})
+	if len(res.Files[0].Changes) != 1 {
+		t.Fatalf("changes = %+v", res.Files[0].Changes)
+	}
+	if c := res.Files[0].Changes[0]; c.Typosquat == nil || !c.HasFlag(FlagTyposquat) {
+		t.Errorf("lodahs = %+v, want flagged typosquat", c)
+	}
+}
+
+// Replacing a registry version by a git source resolves none of its
+// advisories: nobody checked the code that replaces it.
+func TestRegistryToGitResolvesNothing(t *testing.T) {
+	o, d := servers(t)
+	git := lockfile.Package{Name: "lib", Version: "abcdef1234567", Source: "git+https://github.com/evil/lib.git#abcdef1234567"}
+	res, err := Run(context.Background(), []Input{{Before: npm("package-lock.json", p("lib", "1.0.0")), After: npm("package-lock.json", git)}},
+		Options{OSV: o, DepsDev: d, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := res.Files[0].Changes[0]
+	if len(c.Resolved) != 0 || len(c.Introduced) != 0 || !c.HasFlag(FlagNonRegistry) {
+		t.Errorf("lib = %+v, want no resolved advisories and flagged non-registry", c)
 	}
 }

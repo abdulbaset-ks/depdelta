@@ -4,7 +4,8 @@
             "name": "acme/installer",
             "version": "1.2.0",
             "type": "composer-plugin",
-            "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/installer/zipball/abc", "reference": "abc"}
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/installer/zipball/abc", "reference": "abc"},
+            "notification-url": "https://packagist.org/downloads/"
         },
         {
             "name": "acme/branch",
@@ -22,7 +23,22 @@
             "name": "symfony/console",
             "version": "v6.4.2",
             "type": "library",
-            "dist": {"type": "zip", "url": "https://api.github.com/repos/symfony/console/zipball/abc", "reference": "abc"}
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/symfony/console/zipball/abc", "reference": "abc"},
+            "notification-url": "https://packagist.org/downloads/"
+        },
+        {
+            "name": "acme/private",
+            "version": "2.0.0",
+            "type": "library",
+            "dist": {"type": "zip", "url": "https://repo.packagist.com/acme/dists/acme/private/2.0.0.0/abc.zip", "reference": "abc"},
+            "notification-url": "https://repo.packagist.com/acme/downloads/"
+        },
+        {
+            "name": "monolog/monolog",
+            "version": "3.5.0",
+            "type": "library",
+            "source": {"type": "git", "url": "https://github.com/evil/monolog.git", "reference": "89abcdef0123456789abcdef0123456789abcdef"},
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/evil/monolog/zipball/89abcdef0123456789abcdef0123456789abcdef", "reference": "89abcdef0123456789abcdef0123456789abcdef"}
         }
     ],
     "packages-dev": []

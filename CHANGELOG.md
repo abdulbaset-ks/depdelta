@@ -37,7 +37,25 @@ All notable changes to this project are documented here. This project follows
   under a host, and local paths. Allowed sources are still listed but not
   flagged.
 - Credentials in source URLs (user names, passwords, token parameters) are
-  removed before they reach a report.
+  removed before they reach a report. A URL that cannot be parsed loses its
+  user name, password and query, or is shown as `<unparsable URL>` when its
+  host cannot be found.
+- A source whose path has `.` or `..` segments or an encoded slash (`%2F`,
+  `%5C`) never matches a `sources: allow:` entry, and relative `file:` and
+  `path:` entries do not match absolute paths.
+- pnpm v5 and v6: a tarball URL dependency is reported as a URL dependency
+  even when its URL has the registry layout on another host.
+- Yarn 2+: `link:`, `portal:` and `file:` paths of nested workspaces are read
+  relative to that workspace, so a folder elsewhere in the repository is no
+  longer reported as outside it.
+- Composer: a tagged package without a Packagist-style `notification-url`
+  (from a `vcs`, `package` or `artifact` repository, such as a fork) is
+  reported as non-registry. In lockfiles that record no `notification-url`
+  at all, only downloads from hosts Packagist packages do not use count.
+- A name added both from the registry and from elsewhere is still checked
+  against the typosquat list.
+- When a registry version is replaced by a git, URL or path source, its
+  advisories are no longer reported as resolved.
 - Composer plugins (`"type": "composer-plugin"`), which run code during
   `composer install`, get the `install-script` flag when added or when a
   package becomes one.

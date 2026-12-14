@@ -42,7 +42,7 @@ func ParseSourcePattern(s string) (SourcePattern, error) {
 				return p, fmt.Errorf("source %q: give a path after the %q prefix", s, local+":")
 			}
 			p.Local = local
-			p.Path = segments(path.Clean(rest))
+			p.Path, _ = lockfile.LocalSegments(path.Clean(strings.ReplaceAll(rest, `\`, "/")))
 			return p, nil
 		}
 	}
@@ -77,11 +77,19 @@ func segments(p string) []string {
 }
 
 // Matches reports whether a source, as a lockfile package records it, is
-// covered by the pattern.
+// covered by the pattern. A source whose path has "." or ".." segments or
+// an encoded slash never matches: it may lead somewhere other than it
+// reads, outside the allowed prefix.
 func (p SourcePattern) Matches(source string) bool {
+	got, ok := lockfile.SourceSegments(source)
+	if !ok {
+		return false
+	}
 	if p.Local != "" {
-		rest, ok := strings.CutPrefix(source, p.Local+":")
-		return ok && hasSegments(segments(path.Clean(rest)), p.Path, false)
+		// An absolute path only matches an absolute pattern, and a relative
+		// path a relative one.
+		abs := func(s []string) bool { return len(s) > 0 && s[0] == "" }
+		return strings.HasPrefix(source, p.Local+":") && abs(got) == abs(p.Path) && hasSegments(got, p.Path, false)
 	}
 	host := lockfile.SourceHost(source)
 	if host == "" {
@@ -94,7 +102,7 @@ func (p SourcePattern) Matches(source string) bool {
 	} else if host != p.Host {
 		return false
 	}
-	return hasSegments(segments(lockfile.SourcePath(source)), p.Path, true)
+	return hasSegments(got, p.Path, true)
 }
 
 // hasSegments reports whether got starts with the segments of want.

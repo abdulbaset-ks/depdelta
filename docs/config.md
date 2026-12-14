@@ -143,9 +143,15 @@ sources:
 - A path after the host matches whole path segments: `github.com/acme`
   covers `github.com/acme/tool` but not `github.com/acme-evil/tool`. A
   trailing `/*` changes nothing. Paths are compared without regard to case
-  and without a `.git` suffix, and `..` segments are resolved first.
+  and without a `.git` suffix.
+- A source whose path has `.` or `..` segments, or an encoded slash or
+  backslash (`%2F`, `%5C`), never matches an entry: a server may resolve it
+  to a path outside the allowed one.
 - `file:` and `path:` entries match local archives and folders by path
-  prefix, as the report shows them (relative to the lockfile).
+  prefix, as the report shows them (relative to the lockfile). A relative
+  entry such as `file:vendor/` does not match an absolute path such as
+  `file:/vendor/x.tgz`, and an absolute entry does not match a relative
+  path.
 - The source is what the lockfile records, which the pull request can edit,
   so allow only hosts and organizations whose code you trust as a whole.
   To accept one package instead, use an `ignore` entry with `package`.

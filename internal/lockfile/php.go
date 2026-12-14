@@ -23,6 +23,9 @@ type composerPkg struct {
 		URL       string `json:"url"`
 		Reference string `json:"reference"`
 	} `json:"dist"`
+	// NotificationURL is where Composer reports installs. Only packages of
+	// Composer repositories (Packagist, Private Packagist, Satis) have it.
+	NotificationURL string `json:"notification-url"`
 }
 
 func parseComposer(data []byte) ([]Package, []string, error) {
@@ -32,6 +35,12 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 	}
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return nil, nil, fmt.Errorf("invalid composer.lock JSON: %w", err)
+	}
+	// Composer has written notification-url since 2012; a lockfile without
+	// it anywhere is hand-written or very old.
+	recordsNotify := false
+	for _, p := range append(append([]composerPkg{}, lock.Packages...), lock.PackagesDev...) {
+		recordsNotify = recordsNotify || p.NotificationURL != ""
 	}
 	var pkgs []Package
 	skipped := 0
@@ -51,9 +60,13 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 				// composer install and update.
 				InstallScript: p.Type == "composer-plugin",
 			}
-			if !composerRelease(p) {
-				var ok bool
-				if pkg.Source, pkg.Version, ok = composerSource(p); !ok {
+			release := composerRelease(p)
+			if !release || !composerRegistry(p, recordsNotify) {
+				source, version, ok := composerSource(p)
+				switch {
+				case ok:
+					pkg.Source, pkg.Version = source, version
+				case !release:
 					skipped++
 					continue
 				}
@@ -80,8 +93,50 @@ func composerRelease(p composerPkg) bool {
 	return looksLikeVersion(v) && !strings.HasSuffix(v, "-dev")
 }
 
-// composerSource describes where a branch or path package comes from: a
-// path repository, a VCS checkout at a commit, or a download.
+// composerRegistry reports whether a tagged release comes from a Composer
+// repository such as Packagist, rather than from a vcs, package or artifact
+// repository the project added (a fork at a tag, say). Composer writes a
+// notification-url only for packages of Composer repositories. In a
+// lockfile that never records one, a package counts as from Packagist
+// unless it downloads from a host Packagist packages do not use.
+func composerRegistry(p composerPkg, recordsNotify bool) bool {
+	if p.NotificationURL != "" {
+		return true
+	}
+	if recordsNotify {
+		return false
+	}
+	for _, u := range []string{distURL(p), sourceURL(p)} {
+		if u != "" && !packagistHosts[SourceHost(gitURL(u))] {
+			return false
+		}
+	}
+	return true
+}
+
+// packagistHosts are the hosts Packagist packages download from.
+var packagistHosts = map[string]bool{
+	"api.github.com": true, "github.com": true, "codeload.github.com": true,
+	"gitlab.com": true, "bitbucket.org": true, "api.bitbucket.org": true,
+	"packagist.org": true, "repo.packagist.org": true,
+}
+
+func distURL(p composerPkg) string {
+	if p.Dist == nil {
+		return ""
+	}
+	return p.Dist.URL
+}
+
+func sourceURL(p composerPkg) string {
+	if p.Source == nil {
+		return ""
+	}
+	return p.Source.URL
+}
+
+// composerSource describes where a branch, path or non-Packagist package
+// comes from: a path repository, a VCS checkout at a commit, or a download.
 func composerSource(p composerPkg) (source, version string, ok bool) {
 	switch {
 	case p.Dist != nil && p.Dist.Type == "path":

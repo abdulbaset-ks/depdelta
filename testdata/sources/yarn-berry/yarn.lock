@@ -52,3 +52,31 @@ __metadata:
   resolution: "patched@patch:lodash@npm%3A4.17.21#./p.patch::version=4.17.21&hash=abc&locator=app%40workspace%3A."
   languageName: node
   linkType: hard
+
+"sub@workspace:packages/sub":
+  version: 0.0.0-use.local
+  resolution: "sub@workspace:packages/sub"
+  dependencies:
+    shared: "link:../shared"
+    subfar: "link:../../../subfar"
+    vend: "file:./vendor/vend-1.0.0.tgz"
+  languageName: unknown
+  linkType: soft
+
+"shared@link:../shared::locator=sub%40workspace%3Apackages%2Fsub":
+  version: 0.0.0-use.local
+  resolution: "shared@link:../shared::locator=sub%40workspace%3Apackages%2Fsub"
+  languageName: node
+  linkType: soft
+
+"subfar@link:../../../subfar::locator=sub%40workspace%3Apackages%2Fsub":
+  version: 0.0.0-use.local
+  resolution: "subfar@link:../../../subfar::locator=sub%40workspace%3Apackages%2Fsub"
+  languageName: node
+  linkType: soft
+
+"vend@file:./vendor/vend-1.0.0.tgz::locator=sub%40workspace%3Apackages%2Fsub":
+  version: 1.0.0
+  resolution: "vend@file:./vendor/vend-1.0.0.tgz::hash=abc123&locator=sub%40workspace%3Apackages%2Fsub"
+  languageName: node
+  linkType: hard

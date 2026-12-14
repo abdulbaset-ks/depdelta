@@ -288,8 +288,9 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			out.Host = lockfile.SourceHost(out.Sources[0])
 		}
 		// A name only imitates a popular package to someone who installs
-		// it from the registry.
-		if c.Kind == diff.Added && len(out.Sources) == 0 {
+		// it from the registry, so check it when some new version comes
+		// from there, even if another comes from somewhere else.
+		if c.Kind == diff.Added && len(fromRegistry(c.New)) > 0 {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
 				out.Typosquat = &m
 			}
@@ -343,8 +344,12 @@ func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, 
 			introduced = append(introduced, v)
 		}
 	}
+	// Advisories are only known for registry versions. When a new version
+	// comes from git, a URL or a path, nobody checked it, so the old
+	// version's advisories cannot be called resolved.
+	unchecked := len(fromRegistry(w.change.New)) < len(w.change.New)
 	for _, v := range goneV {
-		if !containsVuln(newV, v) && !containsVuln(keptV, v) {
+		if !unchecked && !containsVuln(newV, v) && !containsVuln(keptV, v) {
 			resolved = append(resolved, v)
 		}
 	}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -416,18 +418,42 @@ func yarnBerrySource(resolution string) (Package, bool) {
 	if !ok || name == "" || ref == "" {
 		return Package{}, false
 	}
-	ref, _, _ = strings.Cut(ref, "::") // ::locator=root%40workspace%3A.
+	ref, params, _ := strings.Cut(ref, "::") // ::locator=root%40workspace%3A.
 	p := Package{Name: name}
 	switch {
 	case hasAnyPrefix(ref, "link:", "portal:"):
 		_, dir, _ := strings.Cut(ref, ":")
+		dir = yarnWorkspacePath(params, dir)
 		p.Source, p.Version = "path:"+dir, "path:"+dir
-	case strings.HasPrefix(ref, "file:"), isGitRef(ref), hasAnyPrefix(ref, "http://", "https://"):
+	case strings.HasPrefix(ref, "file:"):
+		p.Source, p.Version = sourceFor("file:" + yarnWorkspacePath(params, strings.TrimPrefix(ref, "file:")))
+	case isGitRef(ref), hasAnyPrefix(ref, "http://", "https://"):
 		p.Source, p.Version = sourceFor(ref)
 	default:
 		return Package{}, false
 	}
 	return p, true
+}
+
+// yarnWorkspacePath makes a relative link:, portal: or file: path, which
+// Yarn reads from the workspace in the resolution's locator parameter
+// ("locator=sub%40workspace%3Apackages%2Fsub"), relative to the lockfile
+// instead. Other paths, and those of the root workspace, stay as written.
+func yarnWorkspacePath(params, p string) string {
+	q, err := url.ParseQuery(params)
+	if err != nil {
+		return p
+	}
+	loc := q.Get("locator")
+	i := strings.LastIndex(loc, "@workspace:")
+	if i < 0 {
+		return p
+	}
+	ws := loc[i+len("@workspace:"):]
+	if ws == "" || ws == "." || p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || (len(p) > 1 && p[1] == ':') {
+		return p
+	}
+	return path.Join(ws, p)
 }
 
 // ---- pnpm-lock.yaml (lockfile v5, v6 and v9) ----
@@ -725,7 +751,13 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 // "foo@file:../foo").
 func pnpmPackage(key string, e pnpmEntry) (Package, bool) {
 	name, version := parsePnpmKey(key)
+	// specAsked is true when package.json asked for a URL or path. In v9
+	// the key's version part says so; v5 and v6 write the package's own
+	// name and version in the entry, with a key that is not name@version
+	// ("@evil.example/foo/-/foo-1.0.0.tgz") when the manifest asked for a URL.
+	specAsked := name == "" || !looksLikeVersion(version)
 	if e.Name != "" && e.Version != "" {
+		specAsked = specAsked || name != e.Name || version != e.Version
 		name, version = e.Name, e.Version
 	}
 	if name == "" {
@@ -749,7 +781,7 @@ func pnpmPackage(key string, e pnpmEntry) (Package, bool) {
 	case r.Type == "directory":
 		p.Source, p.Version = "path:"+r.Directory, "path:"+r.Directory
 	case r.Tarball != "":
-		p.Source, p.Version = npmResolved(name, version, r.Tarball, !looksLikeVersion(version))
+		p.Source, p.Version = npmResolved(name, version, r.Tarball, specAsked)
 		if p.Source == "" && !looksLikeVersion(version) {
 			return Package{}, false
 		}

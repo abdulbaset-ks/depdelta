@@ -82,6 +82,10 @@ func TestNonRegistrySources(t *testing.T) {
 				"gitdep":  commitA + " | git+https://github.com/acme/gitdep.git#" + commitA,
 				"tarball": "https://cdn.example.com/tarball-1.0.0.tgz | https://cdn.example.com/tarball-1.0.0.tgz",
 				"far":     "path:../far | path:../far",
+				// Paths are relative to the workspace in the locator
+				// (packages/sub); ../shared from there is in the repository.
+				"subfar": "path:../subfar | path:../subfar",
+				"vend":   "file:packages/sub/vendor/vend-1.0.0.tgz | file:packages/sub/vendor/vend-1.0.0.tgz",
 			},
 			warnings: []string{"skipped 1 entry built from a patch or a script (patch:, exec:)"},
 		},
@@ -93,6 +97,25 @@ func TestNonRegistrySources(t *testing.T) {
 				"giturl":  commitB + " | git+https://gitlab.com/acme/giturl.git#" + commitB,
 				"tarball": "https://cdn.example.com/tarball-1.0.0.tgz | https://cdn.example.com/tarball-1.0.0.tgz",
 				"far":     "path:../far | path:../far",
+			},
+		},
+		{
+			// v5 and v6 entries of URL dependencies carry the package's own
+			// name and version, so the version alone does not tell that
+			// package.json asked for a URL; the key does.
+			file: "sources/pnpm-v6/pnpm-lock.yaml",
+			want: map[string]string{
+				"lodash":  "4.17.21 | ",
+				"mimic":   "https://evil.example/mimic/-/mimic-1.0.0.tgz | https://evil.example/mimic/-/mimic-1.0.0.tgz",
+				"private": "3.0.0 | ", // a company registry with the registry layout
+			},
+		},
+		{
+			file: "sources/pnpm-v5/pnpm-lock.yaml",
+			want: map[string]string{
+				"lodash":  "4.17.21 | ",
+				"mimic":   "https://evil.example/mimic/-/mimic-1.0.0.tgz | https://evil.example/mimic/-/mimic-1.0.0.tgz",
+				"private": "3.0.0 | ",
 			},
 		},
 		{
@@ -150,7 +173,10 @@ func TestNonRegistrySources(t *testing.T) {
 			want: map[string]string{
 				"acme/installer":  "1.2.0 | ",
 				"symfony/console": "v6.4.2 | ",
+				"acme/private":    "2.0.0 | ", // Private Packagist, a company registry
 				"acme/branch":     commitA + " | git+https://github.com/acme/branch.git#" + commitA,
+				// A tagged fork from a vcs repository has no notification-url.
+				"monolog/monolog": commitB + " | git+https://github.com/evil/monolog.git#" + commitB,
 			},
 		},
 		{
@@ -281,5 +307,62 @@ func TestUnsafeSourceIsEscaped(t *testing.T) {
 		if len(lf.Packages) != 1 || lf.Packages[0].Source == "" || unsafeText(lf.Packages[0].Source) || unsafeText(lf.Packages[0].Version) {
 			t.Errorf("%s: packages = %+v", resolved, lf.Packages)
 		}
+	}
+}
+
+// A URL that url.Parse rejects still loses its credentials and query, and
+// keeps its host so allow entries can match it. When the host cannot be
+// told apart from a password, the URL is replaced by a placeholder.
+func TestCleanURLUnparsable(t *testing.T) {
+	cases := []struct{ ref, source, host string }{
+		{"https://user:s3cret@host.example/x%zz.tgz", "https://host.example/x%zz.tgz", "host.example"},
+		{"https://deploy:s3cr%t@git.example.com/acme/tool/-/archive/v1/tool.tgz", "https://git.example.com/acme/tool/-/archive/v1/tool.tgz", "git.example.com"},
+		{"https://deploy:tok en@git.example.com/acme/tool.tgz", "https://git.example.com/acme/tool.tgz", "git.example.com"},
+		{"https://host.example/x%zz.tgz?token=s3cret", "https://host.example/x%zz.tgz", "host.example"},
+		{"git+https://oauth2:glpat-SECRET@gitlab.com:acme/x.git", "git+https://gitlab.com:acme/x.git", "gitlab.com"},
+		// "#" or "/" in the password: no way to know where the host is.
+		{"https://user:pa#ss@host.example/x.tgz", "https://" + unparsableURL, ""},
+		{"https://user:pa/ss@host.example/x%zz.tgz", "https://" + unparsableURL, ""},
+		{"https://user:pass@/x.tgz", "https://" + unparsableURL, ""},
+	}
+	for _, c := range cases {
+		src, ver := sourceFor(c.ref)
+		if src != c.source || ver != src || SourceHost(src) != c.host {
+			t.Errorf("sourceFor(%q) = %q, %q (host %q); want %q (host %q)", c.ref, src, ver, SourceHost(src), c.source, c.host)
+		}
+		for _, secret := range []string{"s3cr", "SECRET", "tok en", "pa#ss", "pa/ss", "pass"} {
+			if strings.Contains(src, secret) {
+				t.Errorf("sourceFor(%q) = %q keeps a secret", c.ref, src)
+			}
+		}
+	}
+}
+
+// A lockfile that records no notification-url at all (hand-written or very
+// old) cannot tell Packagist packages from others by it. Then a tagged
+// package only counts as non-registry when it downloads from a host
+// Packagist packages do not use.
+func TestComposerWithoutNotificationURL(t *testing.T) {
+	data := `{"packages":[
+		{"name":"a/plain","version":"1.0.0"},
+		{"name":"a/github","version":"1.0.0","dist":{"type":"zip","url":"https://api.github.com/repos/a/github/zipball/abc"}},
+		{"name":"a/satis","version":"1.0.0","dist":{"type":"zip","url":"https://satis.corp.example/dist/a-satis-1.0.0.zip"}},
+		{"name":"a/scp","version":"1.0.0","source":{"type":"git","url":"git@git.corp.example:a/scp.git","reference":"` + commitA + `"}}]}`
+	lf, err := Parse("composer.lock", FormatComposer, []byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range lf.Packages {
+		got[p.Name] = p.Source
+	}
+	want := map[string]string{
+		"a/plain":  "",
+		"a/github": "",
+		"a/satis":  "https://satis.corp.example/dist/a-satis-1.0.0.zip",
+		"a/scp":    "git+ssh://git.corp.example/a/scp.git#" + commitA,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("packages:\n%s\nwant:\n%s", dumpMap(got), dumpMap(want))
 	}
 }
