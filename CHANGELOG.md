@@ -17,7 +17,9 @@ All notable changes to this project are documented here. This project follows
   input `vulnerability-scope`) leaves vulnerabilities in dev-only changes out
   of the `fail-on` severity. They stay listed, marked "not counted toward the
   policy". Flags such as `malicious-code` and `install-script` still fail
-  for dev dependencies. The default, `all`, is unchanged.
+  for dev dependencies. The default, `all`, is unchanged. Known-malware
+  advisories (OSV `MAL-` records) always count, and JSON marks them with
+  `"malware": true`.
 - The JSON summary counts introduced vulnerabilities in dev dependencies as
   `dev_introduced_vulns`.
 - Packages installed from a git repository, a download URL, a local archive
