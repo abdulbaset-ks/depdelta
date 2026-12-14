@@ -64,6 +64,11 @@ All notable changes to this project are documented here. This project follows
   uninspected and the report says so; the run goes on.
 - The evaluation harness can list every verdict (`DEPDELTA_EVAL_LIST=1`), to
   compare two versions of the rules.
+- Markdown reports shorten long versions, sources, names and paths in table
+  cells to 200 characters, so a package installed from a very long URL no
+  longer makes the pull request comment too long to post. If a report is
+  still too long with the fewest rows, it is cut short with a note to run
+  depdelta with `--format json` or `--format text` for the full report.
 
 ## 0.3.0 - 2026-12-14
 
