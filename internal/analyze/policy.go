@@ -41,9 +41,21 @@ func ParseScope(s string) (runtimeOnly bool, err error) {
 }
 
 // Counts reports whether the severity check counts the change's
-// vulnerabilities under this policy.
+// vulnerabilities under this policy. A known-malware advisory always
+// counts: malware in a dev dependency runs on developer machines and in CI.
 func (p Policy) Counts(c *Change) bool {
-	return !(p.RuntimeOnly && c.Dev)
+	return !(p.RuntimeOnly && c.Dev) || c.IntroducesMalware()
+}
+
+// IntroducesMalware reports whether an advisory introduced by the change
+// says the package is malware.
+func (c *Change) IntroducesMalware() bool {
+	for _, v := range c.Introduced {
+		if v.Malware {
+			return true
+		}
+	}
+	return false
 }
 
 // ParsePolicy reads a --fail-on value: a comma-separated list of at most one

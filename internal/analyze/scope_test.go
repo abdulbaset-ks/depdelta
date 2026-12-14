@@ -2,10 +2,12 @@ package analyze
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
+	"github.com/abdulbaset-ks/depdelta/internal/osv"
 )
 
 func dev(name, version string) lockfile.Package {
@@ -103,5 +105,23 @@ func TestParseScope(t *testing.T) {
 		if _, err := ParseScope(bad); err == nil {
 			t.Errorf("ParseScope(%q) should fail", bad)
 		}
+	}
+}
+
+// A known-malware advisory fails the check even in a dev dependency: the
+// package runs on developer machines and in CI either way.
+func TestRuntimeOnlyCountsMalware(t *testing.T) {
+	res := &Result{Files: []File{{Path: "package-lock.json", Changes: []Change{
+		{Name: "flaw", Dev: true, Introduced: []Vuln{{Vuln: osv.Vuln{ID: "GHSA-x", Severity: osv.Critical}, Versions: []string{"1.0.0"}}}},
+		{Name: "evil", Dev: true, Introduced: []Vuln{{Vuln: osv.Vuln{ID: "MAL-2026-1", Severity: osv.Critical, Malware: true}, Versions: []string{"1.0.0"}}}},
+	}}}}
+	pol, err := ParsePolicy("critical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.RuntimeOnly = true
+	got := res.Violations(pol)
+	if len(got) != 1 || !strings.Contains(got[0], "MAL-2026-1") {
+		t.Errorf("violations = %q, want only the malware advisory", got)
 	}
 }

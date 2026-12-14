@@ -78,7 +78,8 @@ vulnerability-scope: runtime
 
 Only the severity is affected. Every flag in `fail-on-flags` still fails for
 dev dependencies, because malware in a test or build tool runs on developer
-machines and in CI. Which lockfiles record dev dependencies, and how, is
+machines and in CI. For the same reason, a known-malware advisory (an OSV
+`MAL-` record) always counts toward the severity. Which lockfiles record dev dependencies, and how, is
 listed in the [README](../README.md#dev-dependencies); when a lockfile does
 not say, the package counts as runtime.
 

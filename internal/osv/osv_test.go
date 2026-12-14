@@ -168,7 +168,7 @@ func TestQuery(t *testing.T) {
 	if lv[0].Informational != "" {
 		t.Error("a real advisory must not be marked informational")
 	}
-	if ev := res[Key(evil)]; len(ev) != 1 || ev[0].Severity != Critical {
+	if ev := res[Key(evil)]; len(ev) != 1 || ev[0].Severity != Critical || !ev[0].Malware {
 		t.Errorf("malicious package = %+v, want critical", ev)
 	}
 }

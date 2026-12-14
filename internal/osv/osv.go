@@ -65,7 +65,10 @@ type Vuln struct {
 	// Informational is set for advisories that are notices rather than
 	// vulnerabilities, such as RustSec's "unmaintained" or "unsound".
 	Informational string `json:"informational,omitempty"`
-	URL           string `json:"url"`
+	// Malware is set for advisories that report a malicious package (OSV
+	// MAL- records) rather than a flaw.
+	Malware bool   `json:"malware,omitempty"`
+	URL     string `json:"url"`
 	// Ranges are the affected version ranges for this package, used to pick
 	// the right fix. They are left out of JSON reports.
 	Ranges []Range `json:"-"`
@@ -419,6 +422,7 @@ func build(group []*record, p lockfile.Package) Vuln {
 	}
 	if malicious {
 		v.Severity = Critical
+		v.Malware = true
 	}
 	delete(aliases, v.ID)
 	for a := range aliases {

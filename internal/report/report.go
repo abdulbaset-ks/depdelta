@@ -30,6 +30,7 @@ type Summary struct {
 	Ignored int `json:"ignored_findings,omitempty"`
 	// DevIntroduced counts the introduced vulnerabilities in dev-only
 	// changes, which --vulnerability-scope runtime leaves out of fail-on.
+	// Changes that bring known malware always count and are left out.
 	DevIntroduced int `json:"dev_introduced_vulns,omitempty"`
 }
 
@@ -44,7 +45,7 @@ func Summarize(r *analyze.Result) Summary {
 				s.Introduced[v.Severity.String()]++
 				s.IntroducedTotal++
 			}
-			if c.Dev {
+			if c.Dev && !c.IntroducesMalware() {
 				s.DevIntroduced += len(c.Introduced)
 			}
 			s.Resolved += len(c.Resolved)
@@ -97,7 +98,9 @@ type Data struct {
 
 // uncounted reports whether the policy leaves a change's vulnerabilities
 // out of its severity check.
-func (d Data) uncounted(c analyze.Change) bool { return d.RuntimeOnly && c.Dev }
+func (d Data) uncounted(c analyze.Change) bool {
+	return d.RuntimeOnly && c.Dev && !c.IntroducesMalware()
+}
 
 // uncountedNote explains why a dev change's vulnerabilities do not fail
 // the check.

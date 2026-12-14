@@ -184,7 +184,9 @@ depdelta --base origin/main --fail-on high,malicious-code --vulnerability-scope 
 ```
 
 Every flag still fails for dev dependencies: a malicious test tool runs on
-developer machines and in CI just like a runtime package.
+developer machines and in CI just like a runtime package. Known-malware
+advisories (OSV `MAL-` records) count toward the severity in dev
+dependencies too.
 
 Where the dev marker comes from:
 
