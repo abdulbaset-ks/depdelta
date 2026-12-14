@@ -28,6 +28,9 @@ type Summary struct {
 	ByFlag          map[string]int `json:"by_flag"`
 	// Ignored counts findings suppressed by the repository config.
 	Ignored int `json:"ignored_findings,omitempty"`
+	// DevIntroduced counts the introduced vulnerabilities in dev-only
+	// changes, which --vulnerability-scope runtime leaves out of fail-on.
+	DevIntroduced int `json:"dev_introduced_vulns,omitempty"`
 }
 
 // Summarize counts a result.
@@ -40,6 +43,9 @@ func Summarize(r *analyze.Result) Summary {
 			for _, v := range c.Introduced {
 				s.Introduced[v.Severity.String()]++
 				s.IntroducedTotal++
+			}
+			if c.Dev {
+				s.DevIntroduced += len(c.Introduced)
 			}
 			s.Resolved += len(c.Resolved)
 			s.Remaining += len(c.Remaining)
@@ -80,7 +86,22 @@ type Data struct {
 	// MinAge is the --min-age setting, for display.
 	MinAge time.Duration
 	Now    time.Time
+	// RuntimeOnly is true when the policy checks a severity and leaves
+	// vulnerabilities in dev-only changes out of it (--vulnerability-scope
+	// runtime). Reports still list them, marked as not counted.
+	RuntimeOnly bool
+	// ScopeFile names the config file the scope came from; empty when it
+	// came from --vulnerability-scope.
+	ScopeFile string
 }
+
+// uncounted reports whether the policy leaves a change's vulnerabilities
+// out of its severity check.
+func (d Data) uncounted(c analyze.Change) bool { return d.RuntimeOnly && c.Dev }
+
+// uncountedNote explains why a dev change's vulnerabilities do not fail
+// the check.
+const uncountedNote = "dev dependency: not counted toward the policy (vulnerability-scope: runtime)"
 
 // JSON writes the machine-readable report.
 func JSON(w io.Writer, d Data) error {
@@ -90,6 +111,9 @@ func JSON(w io.Writer, d Data) error {
 		Summary       Summary           `json:"summary"`
 		Failed        bool              `json:"failed"`
 		Violations    []string          `json:"violations"`
+		// VulnerabilityScope is "runtime" when the severity check leaves
+		// out dev-only changes.
+		VulnerabilityScope string `json:"vulnerability_scope,omitempty"`
 		*analyze.Result
 	}{
 		SchemaVersion: 1,
@@ -98,6 +122,9 @@ func JSON(w io.Writer, d Data) error {
 		Failed:        len(d.Violations) > 0,
 		Violations:    append([]string{}, d.Violations...),
 		Result:        d.Result,
+	}
+	if d.RuntimeOnly {
+		out.VulnerabilityScope = analyze.ScopeRuntime
 	}
 	if out.Result.Files == nil {
 		r := *out.Result
@@ -142,6 +169,15 @@ func fileKinds(f analyze.File) map[string]int {
 		m[string(c.Kind)]++
 	}
 	return m
+}
+
+// changeLabel names a change and its versions, marking dev-only ones.
+func changeLabel(c analyze.Change) string {
+	s := c.Name + " " + versions(c)
+	if c.Dev {
+		s += " (dev)"
+	}
+	return s
 }
 
 // versions renders the version transition of a change.
@@ -372,8 +408,16 @@ func sortedFlagCounts(m map[string]int) []string {
 
 // PolicyLabel says which policy failed and where it came from.
 func PolicyLabel(d Data) string {
+	label := "--fail-on " + d.Policy
 	if d.PolicyFile != "" {
-		return "fail-on " + d.Policy + " in " + d.PolicyFile
+		label = "fail-on " + d.Policy + " in " + d.PolicyFile
 	}
-	return "--fail-on " + d.Policy
+	if d.RuntimeOnly {
+		if d.ScopeFile != "" {
+			label += ", vulnerability-scope runtime in " + d.ScopeFile
+		} else {
+			label += " --vulnerability-scope runtime"
+		}
+	}
+	return label
 }

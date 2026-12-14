@@ -15,6 +15,7 @@ repository, or from the current directory when it is not run inside one.
 # .depdelta.yml
 fail-on: high
 fail-on-flags: [malicious-code, typosquat, license-denied]
+vulnerability-scope: runtime
 
 licenses:
   allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD]
@@ -57,6 +58,30 @@ fail-on-flags: [malicious-code, typosquat, provenance-lost]
 
 `license-denied` needs a `licenses` section, since without one nothing is
 ever denied.
+
+### `vulnerability-scope`
+
+Which changes the `fail-on` severity counts: `all` (the default) or
+`runtime`. With `runtime`, vulnerabilities in a change whose every new
+version the lockfile marks as needed only for development do not fail the
+run. They are still listed, marked `dev` and "not counted toward the
+policy", and the JSON report says `"vulnerability_scope": "runtime"`.
+
+```yaml
+fail-on: high
+fail-on-flags: [malicious-code, typosquat]
+vulnerability-scope: runtime
+```
+
+Only the severity is affected. Every flag in `fail-on-flags` still fails for
+dev dependencies, because malware in a test or build tool runs on developer
+machines and in CI. Which lockfiles record dev dependencies, and how, is
+listed in the [README](../README.md#dev-dependencies); when a lockfile does
+not say, the package counts as runtime.
+
+The dev marker comes from the lockfile, which the change itself edits. Use
+`runtime` where lockfile changes are reviewed, and keep `malicious-code` in
+`fail-on-flags`.
 
 ### `licenses`
 
@@ -152,18 +177,21 @@ run, so they need no entry.
 ## Command-line flags win
 
 A flag given on the command line overrides the file. `--fail-on` replaces
-both `fail-on` and `fail-on-flags`:
+both `fail-on` and `fail-on-flags`, and `--vulnerability-scope` replaces
+`vulnerability-scope` (each one on its own: a `--fail-on` flag still uses the
+file's `vulnerability-scope`):
 
 ```sh
 depdelta --base main                 # policy from .depdelta.yml
 depdelta --base main --fail-on none  # never fail, whatever the file says
 depdelta --base main --fail-on critical,malicious-code
+depdelta --base main --vulnerability-scope all  # count dev dependencies too
 ```
 
 `licenses` and `ignore` have no flags and always apply when the file is read.
 
-In the GitHub Action, leave the `fail-on` input empty to use the file; set it
-to override the file.
+In the GitHub Action, leave the `fail-on` and `vulnerability-scope` inputs
+empty to use the file; set them to override the file.
 
 ## Errors
 
@@ -173,7 +201,7 @@ instead of silently checking less than intended. The message names the file
 and line:
 
 ```text
-depdelta: .depdelta.yml:2: unknown key "fail-on-flag" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)
+depdelta: .depdelta.yml:2: unknown key "fail-on-flag" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses, vulnerability-scope)
 depdelta: .depdelta.yml:7: the ignore entry for GHSA-c2qf-rxjj-qqgw needs a reason, so others know why it is safe
 depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-01-31
 ```

@@ -158,7 +158,7 @@ func SARIF(w io.Writer, d Data) error {
 	for _, f := range d.Result.Files {
 		for _, c := range f.Changes {
 			for _, v := range c.Introduced {
-				b.addVuln(f, c, v)
+				b.addVuln(f, c, v, d)
 			}
 			for _, fl := range analyze.AllFlags {
 				if _, ok := flagRules[fl]; ok && c.HasFlag(fl) {
@@ -208,7 +208,7 @@ func (b *sarifBuilder) rule(r sarifRule) int {
 	return len(b.rules) - 1
 }
 
-func (b *sarifBuilder) addVuln(f analyze.File, c analyze.Change, v analyze.Vuln) {
+func (b *sarifBuilder) addVuln(f analyze.File, c analyze.Change, v analyze.Vuln, d Data) {
 	level := vulnLevel(v.Severity)
 	title := inspect.Sanitize(vulnTitle(v))
 	props := map[string]any{"tags": []string{"security", "vulnerability", strings.ToLower(string(f.Ecosystem))}}
@@ -241,6 +241,9 @@ func (b *sarifBuilder) addVuln(f analyze.File, c analyze.Change, v analyze.Vuln)
 			msg += " (" + hint + ")"
 		}
 	}
+	if d.uncounted(c) {
+		msg += ". Not counted toward the policy: " + uncountedNote
+	}
 	b.result(i, level, msg, f, c)
 }
 
@@ -272,6 +275,9 @@ func (b *sarifBuilder) addFlag(f analyze.File, c analyze.Change, fl analyze.Flag
 func (b *sarifBuilder) result(rule int, level, msg string, f analyze.File, c analyze.Change) {
 	id := b.rules[rule].ID
 	props := map[string]any{"package": inspect.Sanitize(c.Name), "ecosystem": string(f.Ecosystem), "change": string(c.Kind)}
+	if c.Dev {
+		props["dev"] = true
+	}
 	if len(c.To) > 0 {
 		vs := make([]string, len(c.To))
 		for i, v := range c.To {
@@ -319,6 +325,9 @@ func sarifURI(path string) string {
 }
 
 func pkgLabel(c analyze.Change) string {
+	if c.Dev {
+		return fmt.Sprintf("%s %s (%s, dev dependency)", c.Name, versions(c), c.Kind)
+	}
 	return fmt.Sprintf("%s %s (%s)", c.Name, versions(c), c.Kind)
 }
 

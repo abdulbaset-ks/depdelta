@@ -123,6 +123,7 @@ re-added.
 | `-o`, `--output FILE` | stdout | Write the report to a file. |
 | `--sarif FILE` | | Also write a SARIF report for GitHub Code Scanning. |
 | `--fail-on LIST` | `none` | Exit with status 1 on a severity and/or flags (see below). Overrides the config file. |
+| `--vulnerability-scope SCOPE` | `all` | `runtime` leaves vulnerabilities in dev-only dependencies out of the `--fail-on` severity; flags still count for them. Overrides the config file. See [dev dependencies](#dev-dependencies). |
 | `--config FILE` | `.depdelta.yml` | Read the config from this file (default: `.depdelta.yml` in the repository root, if present). |
 | `--min-age AGE` | `7d` | Flag versions published more recently than this (`72h`, `14d`; `0` disables). |
 | `--offline` | | No network: list changes only. |
@@ -160,6 +161,40 @@ scanner such as [osv-scanner](https://github.com/google/osv-scanner) for that.
 
 Exit codes: `0` passed, `1` the `--fail-on` policy was violated, `2` error.
 
+### Dev dependencies
+
+Changes whose new versions the lockfile marks as needed only for development
+are tagged `(dev)` in the report (`"dev": true` in JSON). With
+`--vulnerability-scope runtime` (or `vulnerability-scope: runtime` in the
+config file), their vulnerabilities still appear, marked "not counted toward
+the policy", but do not fail the severity in `--fail-on`:
+
+```sh
+depdelta --base origin/main --fail-on high,malicious-code --vulnerability-scope runtime
+```
+
+Every flag still fails for dev dependencies: a malicious test tool runs on
+developer machines and in CI just like a runtime package.
+
+Where the dev marker comes from:
+
+| Lockfile | Dev-only when |
+|---|---|
+| `package-lock.json` | `"dev": true` (v1, v2, v3). `"devOptional"` counts as runtime: an optional runtime dependency needs it too. |
+| `pnpm-lock.yaml` | `dev: true` (v5, v6); in v9, reachable only from `devDependencies` of the importers. |
+| `Pipfile.lock` | only in the `develop` section. |
+| `poetry.lock` | `category = "dev"`, or a `groups` list without `main`. |
+| `uv.lock` | reachable only from the projects' dev dependency groups. |
+| `composer.lock` | only in `packages-dev`. |
+| `bun.lock` | a direct `devDependencies` entry that no other package depends on; transitive packages count as runtime. |
+| others | never: Yarn, Cargo, Go, NuGet, Bundler, Gradle and `requirements.txt` do not record it. |
+
+A package any runtime path needs is runtime. When depdelta cannot tell
+(no marker, or a dependency graph it cannot follow to the end), it counts the
+package as runtime, the safe side. The marker is read from the lockfile the
+change itself edits, so only use the runtime scope where you review lockfile
+changes, and keep flags such as `malicious-code` in `--fail-on`.
+
 ### Fixing vulnerabilities
 
 For each vulnerable package, the report gives one upgrade: the smallest
@@ -188,6 +223,7 @@ policy with the code. Flags on the command line override it, and
 ```yaml
 fail-on: high
 fail-on-flags: [malicious-code, typosquat, license-denied]
+vulnerability-scope: runtime   # dev dependencies' vulnerabilities do not fail
 
 licenses:
   allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause]
@@ -209,8 +245,11 @@ ignore:
 - `ignore`: every entry needs a `reason`. After its `expires` date an entry
   stops applying and the report says so. Ignored findings are always listed,
   with their reasons, in every report, so nothing is hidden silently.
+- `vulnerability-scope: runtime` leaves vulnerabilities in dev-only
+  dependencies out of `fail-on`; see [dev dependencies](#dev-dependencies).
 - `--fail-on` on the command line (or the Action's `fail-on` input) replaces
-  both `fail-on` and `fail-on-flags`.
+  both `fail-on` and `fail-on-flags`. `--vulnerability-scope` replaces
+  `vulnerability-scope` only.
 - Unknown keys are errors that name the key and line.
 
 The config is read from the checked-out code, so a pull request can change
@@ -247,6 +286,7 @@ job summary. If no lockfile changed, it stays quiet.
 | Input | Default | Meaning |
 |---|---|---|
 | `fail-on` | | Same as `--fail-on`. Empty uses `.depdelta.yml`, or else never fails. |
+| `vulnerability-scope` | | Same as `--vulnerability-scope` (`all` or `runtime`). Empty uses `.depdelta.yml`, or else `all`. |
 | `min-age` | `7d` | Same as `--min-age`. |
 | `paths` | all changed | Lockfiles to check, separated by spaces or new lines. |
 | `comment` | `true` | Comment on the pull request. |

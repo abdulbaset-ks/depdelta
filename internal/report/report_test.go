@@ -84,6 +84,9 @@ func sample() Data {
 								}},
 							Flags: []analyze.Flag{analyze.FlagMalicious, analyze.FlagProvenanceLost, analyze.FlagNewPublisher}},
 						{Name: "minimist", Kind: diff.Removed, From: []string{"1.2.5"}},
+						{Name: "vitest", Kind: diff.Upgraded, From: []string{"1.6.0"}, To: []string{"1.6.1"}, License: "MIT", Dev: true,
+							Introduced: []analyze.Vuln{vuln("GHSA-9crc-q9x8-hgqq", osv.Critical, "Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening", "1.6.1")},
+							Flags:      []analyze.Flag{analyze.FlagVulnerable}},
 						{Name: "qs", Kind: diff.Downgraded, From: []string{"6.11.0"}, To: []string{"6.10.0"}, License: "BSD-3-Clause",
 							Remaining: []analyze.Vuln{qsVuln}, Remedy: pkgFix(qsVuln)},
 					},
@@ -98,6 +101,9 @@ func sample() Data {
 		Policy:     "high",
 		MinAge:     7 * 24 * time.Hour,
 		Now:        now,
+		// vitest's critical vulnerability is in a dev dependency, so it
+		// does not count.
+		RuntimeOnly: true,
 	}
 }
 

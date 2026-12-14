@@ -63,6 +63,8 @@ type options struct {
 	sarif       string
 	failOn      string
 	failOnSet   bool // --fail-on was given, so it overrides the config file
+	scope       string
+	scopeSet    bool // --vulnerability-scope was given, so it overrides the config file
 	config      string
 	minAge      string
 	lockType    string
@@ -110,6 +112,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
 	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
 	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, install-script, recent, new-publisher, license-denied,\nlicense-changed, deprecated, major), comma-separated; overrides the config file")
+	fset.StringVar(&o.scope, "vulnerability-scope", "all", "which changes the severity in --fail-on counts: all, or runtime to leave out\nvulnerabilities in dev-only dependencies (flags still count for them);\noverrides the config file")
 	fset.StringVar(&o.config, "config", "", "read the config from this file (default: .depdelta.yml in the repository root)")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
 	fset.StringVar(&o.lockType, "type", "", "lockfile type when it cannot be told from the file name\n(e.g. requirements.txt for a file named deps.lock)")
@@ -136,7 +139,10 @@ func Run(ctx context.Context, args []string, env Env) int {
 	if err != nil {
 		return ExitError
 	}
-	fset.Visit(func(f *flag.Flag) { o.failOnSet = o.failOnSet || f.Name == "fail-on" })
+	fset.Visit(func(f *flag.Flag) {
+		o.failOnSet = o.failOnSet || f.Name == "fail-on"
+		o.scopeSet = o.scopeSet || f.Name == "vulnerability-scope"
+	})
 	if o.showVersion {
 		fmt.Fprintln(env.Stdout, "depdelta", version.Version)
 		return ExitOK
@@ -195,6 +201,14 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	policy, err := analyze.ParsePolicy(o.failOn)
 	if err != nil {
 		return 0, err
+	}
+	scopeFromFile := ""
+	if cfg != nil && !o.scopeSet && cfg.VulnerabilityScope != "" {
+		o.scope = cfg.VulnerabilityScope
+		scopeFromFile = cfg.Path
+	}
+	if policy.RuntimeOnly, err = analyze.ParseScope(o.scope); err != nil {
+		return 0, fmt.Errorf("--vulnerability-scope: %w", err)
 	}
 	if slices.Contains(policy.Flags, analyze.FlagLicenseDenied) && (cfg == nil || cfg.Licenses.Empty()) {
 		return 0, fmt.Errorf("%s: license-denied needs a licenses section in .depdelta.yml to deny anything", source)
@@ -267,7 +281,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	}
 	violations := res.Violations(policy)
 
-	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now()}
+	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now(),
+		RuntimeOnly: policy.RuntimeOnly && policy.VulnGate, ScopeFile: scopeFromFile}
 	if cfg != nil && !o.failOnSet {
 		data.PolicyFile = cfg.Path
 	}

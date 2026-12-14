@@ -78,6 +78,9 @@ type Change struct {
 	Kind diff.Kind `json:"kind"`
 	From []string  `json:"from,omitempty"`
 	To   []string  `json:"to,omitempty"`
+	// Dev is true when the lockfile marks every new version as needed only
+	// for development. False means runtime or unknown.
+	Dev bool `json:"dev,omitempty"`
 	// Introduced vulnerabilities affect a new version and did not affect
 	// any version present before.
 	Introduced []Vuln `json:"introduced_vulns,omitempty"`
@@ -254,7 +257,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 
 	for _, w := range all {
 		c := w.change
-		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To}
+		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To, Dev: devOnly(c.New)}
 		if vulns != nil {
 			out.Introduced, out.Remaining, out.Resolved = classifyVulns(w, vulns)
 			addRemedies(out.Introduced, c, tools[w.file])
@@ -275,6 +278,17 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		res.Files[w.file].Changes = append(res.Files[w.file].Changes, out)
 	}
 	return res, nil
+}
+
+// devOnly reports whether there are new versions and the lockfile marks
+// all of them as development-only.
+func devOnly(pkgs []lockfile.Package) bool {
+	for _, p := range pkgs {
+		if !p.Dev {
+			return false
+		}
+	}
+	return len(pkgs) > 0
 }
 
 func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, resolved []Vuln) {

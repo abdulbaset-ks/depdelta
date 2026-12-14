@@ -43,6 +43,7 @@ func TestSARIF(t *testing.T) {
 		"malicious-code @scope/ui-kit",
 		"provenance-lost @scope/ui-kit",
 		"new-publisher @scope/ui-kit",
+		"GHSA-9crc-q9x8-hgqq vitest",
 		"GO-2025-0001 golang.org/x/net",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {

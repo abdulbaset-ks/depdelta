@@ -202,6 +202,31 @@
               }
             },
             {
+              "id": "GHSA-9crc-q9x8-hgqq",
+              "name": "Vulnerability",
+              "shortDescription": {
+                "text": "GHSA-9crc-q9x8-hgqq: Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening"
+              },
+              "fullDescription": {
+                "text": "Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening"
+              },
+              "helpUri": "https://osv.dev/vulnerability/GHSA-9crc-q9x8-hgqq",
+              "help": {
+                "text": "GHSA-9crc-q9x8-hgqq: Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening. Severity: critical. Details: https://osv.dev/vulnerability/GHSA-9crc-q9x8-hgqq"
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "security-severity": "9.5",
+                "tags": [
+                  "security",
+                  "vulnerability",
+                  "npm"
+                ]
+              }
+            },
+            {
               "id": "GO-2025-0001",
               "name": "Vulnerability",
               "shortDescription": {
@@ -478,8 +503,40 @@
           }
         },
         {
-          "ruleId": "GO-2025-0001",
+          "ruleId": "GHSA-9crc-q9x8-hgqq",
           "ruleIndex": 8,
+          "level": "error",
+          "message": {
+            "text": "vitest 1.6.0 → 1.6.1 (upgraded, dev dependency) introduces GHSA-9crc-q9x8-hgqq (critical): Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening (fixed in 1.6.1). Not counted toward the policy: dev dependency: not counted toward the policy (vulnerability-scope: runtime)"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "web/package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "a9aba865c53ff70bcb882e50bd36d33a"
+          },
+          "properties": {
+            "change": "upgraded",
+            "dev": true,
+            "ecosystem": "npm",
+            "package": "vitest",
+            "versions": [
+              "1.6.1"
+            ]
+          }
+        },
+        {
+          "ruleId": "GO-2025-0001",
+          "ruleIndex": 9,
           "level": "warning",
           "message": {
             "text": "golang.org/x/net v0.17.0 → v0.33.0 (upgraded) introduces GO-2025-0001 (unknown): (no summary) (no fixed version yet)"

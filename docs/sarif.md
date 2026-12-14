@@ -90,6 +90,12 @@ the upload fails there; the comment fallback and job summary still work.
   from the rule, the lockfile path and the package name. It leaves out
   versions and lines, so new pushes to a pull request update the same alerts
   instead of opening new ones.
+- **Dev dependencies.** When every new version of a package is needed
+  only for development, the message says "dev dependency" and the result has
+  a `dev: true` property. With `--vulnerability-scope runtime`, a
+  vulnerability result for such a package adds "Not counted toward the
+  policy". The result is still reported, at the same level, so the alert
+  stays visible; the fingerprint does not change.
 - **Notes.** Problems that limited the analysis (a service that did not
   answer, too many packages to inspect) are added as tool notifications.
 
