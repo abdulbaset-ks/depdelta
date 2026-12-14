@@ -317,7 +317,10 @@ Notes:
    read in memory; nothing is installed or run. Rules look for behaviors and,
    more importantly, combinations of them in one place (reading environment
    variables *and* sending data out from an install script). Behavior the
-   previous version already had is not reported. Names of new packages are
+   previous version already had is not reported. An upgrade that adds a
+   dependency nothing in the package uses (how the 2026 axios hijack ran its
+   payload) or a new command in `binding.gyp` (which npm builds at install
+   time even without an install script) is reported too. Names of new packages are
    compared with the most popular packages of their ecosystem. Details and
    measured accuracy: [docs/detection.md](docs/detection.md).
 

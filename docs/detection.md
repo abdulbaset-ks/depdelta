@@ -15,12 +15,21 @@ and how that was measured.
 3. Rules find behaviors: network access, running programs, reading
    credentials or all environment variables, collecting host details,
    decoding and running hidden strings, obfuscation, code hidden after long
-   runs of spaces, detached background processes, persistence, contacting
+   runs of spaces, detached background processes, persistence (cron, startup
+   items, SSH keys, and code that writes VS Code `tasks.json` or
+   `settings.json`, Claude Code settings or hooks under `.claude/`, Cursor
+   rules or GitHub Actions workflows, as the 2026 npm worms did), contacting
    services attackers use to receive data (webhooks, paste sites, tunnels),
    placeholder versions such as `99.9.9`, and more.
 4. Code that runs at install time is tracked: npm `preinstall`/`install`/
-   `postinstall` scripts and the files they load, `setup.py`, `build.rs` and
-   `.pth` files.
+   `postinstall` scripts and the files they load, `setup.py`, `build.rs`,
+   `.pth` files, and `binding.gyp`. npm builds a package that has a
+   `binding.gyp` at its root with node-gyp, even without an install script,
+   and the file's command expansions (`<!(cmd)`, `<!@(cmd)`) run commands
+   while it does. An expansion that runs a script of the package, a shell or
+   a network command counts as an install hook, and the script it runs as
+   install-time code. Lookups that native modules use every day, such as
+   `node -p "require('node-addon-api').include"` or `pkg-config`, do not.
 5. A verdict combines the behaviors. One behavior alone is rarely telling:
    many real packages use the network or read environment variables. The
    alarm comes from combinations in one place, such as an install script that
@@ -28,6 +37,31 @@ and how that was measured.
    judged in 64 KB regions, so unrelated modules merged by a bundler do not
    count as "together". Tests, docs, examples and CI scripts are skipped.
 6. For an upgrade, behavior the previous version already had is not reported.
+   Two more checks compare the releases themselves:
+   - **A dependency nothing uses.** When the new version's manifest
+     (`package.json` dependencies and optionalDependencies, PKG-INFO
+     `Requires-Dist`, Cargo.toml dependencies and build-dependencies) gains a
+     dependency, the package's own files are searched for it: any quoted
+     mention in npm code, styles or config (`require('x')`,
+     `import ... from 'x'`, `import('x')`, `require.resolve('x')`, plugin
+     lists) or in `package.json` outside the dependency lists; the crate name
+     with `-` as `_` in Rust paths, `use` and `extern crate`; likely import
+     names in Python (`PyYAML` as `yaml`, `python-dateutil` as `dateutil`).
+     A new dependency that nothing mentions is how the 2026 axios hijack
+     (`plain-crypto-js`, which ran its own install script) and the arrayref
+     crate hijack (`proc-macro1`) worked. It is **suspicious**, and
+     **malicious** when the release changes no code at all besides the
+     version (the manifest gained a dependency and nothing else did) or the
+     name imitates a popular package. Well-known packages, `@types/*` and
+     stub packages, plugins, presets and shared configs (loaded by short
+     name from user settings) and dependencies that are also peer
+     dependencies are left out. Python import names often differ from
+     package names (`beautifulsoup4` is `bs4`), so a Python miss stays
+     suspicious; so does an npm lookalike when the package loads modules by
+     computed name (`require(name)`), which no search can resolve.
+   - **binding.gyp.** A `binding.gyp` that appears in a package that had none,
+     or a new expansion that runs a script, shell or network command, is
+     suspicious.
 
 Verdicts are **malicious** (a combination seen in malware and rarely in real
 packages) or **suspicious** (risky, worth a human look).
@@ -38,45 +72,35 @@ versions (`provenance-lost`, `new-publisher`).
 
 ## Accuracy
 
-Measured on 2026-12-13 with real malware from the
+Measured on 2026-12-14 with real malware from the
 [Datadog malicious software packages dataset](https://github.com/DataDog/malicious-software-packages-dataset)
 and real legitimate packages downloaded from npm and PyPI.
 
-| Sample | Count | Flagged | Malicious verdict | v0.2.0 (flagged / malicious) |
+| Sample | Count | Flagged | Malicious verdict | v0.3.0 (flagged / malicious) |
 |---|---|---|---|---|
-| Malicious npm packages (new) | 378 | 84% | 55% | 77% / 51% |
-| Hijacked npm releases, as a new package | 299 | 83% | 64% | 82% / 64% |
-| Hijacked npm releases, as an upgrade from the good version | 284 | 94% | 63% | 82% / 63% |
-| Malicious PyPI packages (new) | 398 | 87% | 71% | 83% / 68% |
-| Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 35% / 38%, 6% / 6% |
+| Malicious npm packages (new) | 378 | 84% | 55% | 84% / 55% |
+| Hijacked npm releases, as a new package | 299 | 86% | 64% | 83% / 64% |
+| Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 76% | 94% / 63% |
+| Malicious PyPI packages (new) | 398 | 87% | 71% | 87% / 71% |
+| Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 88% / 38%, 81% / 38% |
 | Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
 | Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% | 0.3% / 0%, 0% / 0% |
-| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0.3% | 0% / 0% | 4.0% / 0%, 0% / 0% |
+| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0.3% | 0% / 0% | 4.0% / 0%, 0.3% / 0% |
 | Less popular npm packages (rank 3,000+, random) | 295 | 1.0% | 0% | 1.0% / 0% |
 | Less popular PyPI packages (rank 3,000+, random) | 295 | 5.4% | 0.3% | 5.4% / 0.3% |
 
-Measured again on 2026-12-13 after these changes:
+Changes since v0.3.0, which no legitimate package in the evaluation is
+flagged for:
 
-- An upgrade is judged file by file. A trusted package that already used the
-  network somewhere no longer hides injected code that also uses it.
-- A patch release that adds a dependency that is not a well-known package is
-  suspicious.
-- New rules: reverse shells, code fetched from the network and run
-  (`eval` of a response, `exec(urlopen(...))`), payloads loaded with
-  `Module._compile`, droppers that write a program to a temporary folder and
-  start it, XOR-decrypted payloads, strings hidden as lists of numbers,
-  recon commands (`whoami`, `hostname`), aliased `subprocess` imports,
-  files that install scripts start, cryptocurrency miners (a Monero wallet
-  address, a `stratum+tcp://` pool or the miner's `--donate-level` flag next
-  to code that starts a program) and Python processes detached with
-  `preexec_fn=os.setsid`.
-- The code that runs on `import` is now found from `top_level.txt` or the
-  package name, not guessed from folder depth.
-- Samples that ship no code at all (empty placeholders, often name squats
-  waiting for a later release) are counted in their own row: there is
-  nothing in them to detect, and counting them as misses understated the
-  rules. The evaluation also skips the clean upstream copy (`sources/`)
-  that the dataset ships next to some samples.
+- An upgrade that adds a dependency nothing in the package uses is
+  reported. Most of the gain on hijacked npm upgrades comes from this check,
+  and 37 of the 55 samples it newly catches belong to one campaign
+  (`easy-day-js` added to releases that change no code), so expect less on
+  other attacks of this kind.
+- `binding.gyp` counts as install-time code. Nine hijacked releases that
+  run their payload from it are now caught.
+- Writes to editor, agent and CI configuration (`.vscode/`, `.claude/`,
+  `.cursor/rules`, `.github/workflows`) count as persistence.
 
 "Flagged" means a malicious or suspicious verdict.
 

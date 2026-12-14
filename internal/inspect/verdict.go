@@ -217,7 +217,10 @@ var verdictRules = []rule{
 	{Suspicious, "starts a Windows program malware uses to run payloads", func(f facts) bool { return f.same(rs(RuleLOLBin), rs(RuleExec)) }},
 	{Suspicious, "ships a program and runs code at install time", func(f facts) bool { return f.has(RuleBinary) && f.hook() }},
 	{Suspicious, "decodes and runs a string at runtime", func(f facts) bool { return f.has(RuleDecodeExec) }},
-	{Suspicious, "arranges to run again later (cron, startup items, SSH keys)", func(f facts) bool { return f.has(RulePersistence) }},
+	{Suspicious, "arranges to run again later (cron, startup items, SSH keys, editor, AI agent or CI settings)", func(f facts) bool { return f.has(RulePersistence) }},
+	{Suspicious, "runs a shell or network command from binding.gyp at install time", func(f facts) bool {
+		return f.byWhole["binding.gyp"][RuleExec] || f.byWhole["binding.gyp"][RuleNetwork] || f.byWhole["binding.gyp"][RuleDownloadExec]
+	}},
 	{Suspicious, "contacts a service commonly used to receive stolen data", func(f facts) bool { return f.has(RuleExfil) }},
 	{Suspicious, "reads credential files and has network access", func(f facts) bool {
 		return f.same(rs(RuleSecretFiles), rs(RuleNetwork, RuleIPURL))
@@ -268,9 +271,17 @@ func Assess(findings []Finding) Verdict {
 // the new version looks worse, and its findings are limited to rules the old
 // version did not trigger.
 func Compare(old, new []Finding) Verdict {
-	added := addedDependencies(old, new)
-	if Assess(new).Level == Clean && len(added) == 0 {
-		return Verdict{}
+	unused := unusedDependencies(old, new)
+	added := addedDependencies(old, new).without(unused)
+	extra := []signal{unused, added.signal(), nativeChanges(old, new)}
+	finish := func(v Verdict) Verdict {
+		for _, g := range extra {
+			v = g.apply(v)
+		}
+		return v
+	}
+	if Assess(new).Level == Clean {
+		return finish(Verdict{})
 	}
 	// Judge each file against its own previous version. A trusted package
 	// that already uses the network somewhere must not hide injected code
@@ -300,7 +311,7 @@ func Compare(old, new []Finding) Verdict {
 		}
 	}
 	if len(fresh) == 0 {
-		return added.verdict(Verdict{})
+		return finish(Verdict{})
 	}
 	// The context of a change: every finding of the changed files, plus
 	// the install hooks that decide whether code runs at install time.
@@ -315,7 +326,7 @@ func Compare(old, new []Finding) Verdict {
 	}
 	nv, ov := Assess(subset(new)), Assess(subset(old))
 	if nv.Level == Clean {
-		return added.verdict(Verdict{})
+		return finish(Verdict{})
 	}
 	if nv.Level <= ov.Level {
 		var newReasons []string
@@ -325,12 +336,12 @@ func Compare(old, new []Finding) Verdict {
 			}
 		}
 		if len(newReasons) == 0 {
-			return added.verdict(Verdict{})
+			return finish(Verdict{})
 		}
 		nv.Reasons = newReasons
 	}
 	nv.Findings = fresh
-	return added.verdict(nv)
+	return finish(nv)
 }
 
 // newDeps are dependencies a release adds, when the release is a patch:
@@ -390,23 +401,63 @@ func samePatchLine(a, b string) bool {
 	return len(pa) == 3 && len(pb) == 3 && pa[0] == pb[0] && pa[1] == pb[1]
 }
 
-func (d newDeps) verdict(v Verdict) Verdict {
+// without leaves out the dependencies that unused already reports.
+func (d newDeps) without(unused signal) newDeps {
+	var out newDeps
+	for _, x := range d {
+		reported := false
+		for _, u := range unused.findings {
+			reported = reported || strings.HasPrefix(u.Snippet, x.Snippet+":")
+		}
+		if !reported {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func (d newDeps) signal() signal {
 	if len(d) == 0 {
-		return v
+		return signal{}
 	}
 	var names []string
 	for _, x := range d {
 		names = append(names, x.Snippet)
 	}
+	return signal{level: Suspicious, reasons: []string{"a patch release adds new dependencies: " + nameList(names)}, findings: d}
+}
+
+// nameList joins names in order, at most three of them.
+func nameList(names []string) string {
+	names = append([]string(nil), names...)
 	sort.Strings(names)
 	if len(names) > 3 {
 		names = append(names[:3], fmt.Sprintf("and %d more", len(names)-3))
 	}
-	if v.Level < Suspicious {
-		v.Level = Suspicious
+	return strings.Join(names, ", ")
+}
+
+// signal is a judgment about an upgrade that file-by-file comparison
+// cannot make: what the release adds to the manifest or the build.
+type signal struct {
+	level    Level
+	reasons  []string
+	findings []Finding
+}
+
+// apply raises v to the signal's level. Reasons at the higher level come
+// first.
+func (g signal) apply(v Verdict) Verdict {
+	if g.level == Clean {
+		return v
 	}
-	v.Reasons = append(v.Reasons, "a patch release adds new dependencies: "+strings.Join(names, ", "))
-	v.Findings = append(v.Findings, d...)
+	if g.level > v.Level {
+		v.Level = g.level
+		v.Reasons = append(append([]string(nil), g.reasons...), v.Reasons...)
+	} else {
+		v.Reasons = append(v.Reasons, g.reasons...)
+	}
+	v.Findings = append(v.Findings, g.findings...)
 	return v
 }
 

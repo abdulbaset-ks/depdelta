@@ -5,6 +5,9 @@ package inspect
 // docs/detection.md) and runs only when DEPDELTA_EVAL points at it:
 //
 //	DEPDELTA_EVAL=/path/to/eval DEPDELTA_EVAL_SPLIT=dev go test ./internal/inspect -run TestEvaluate -v
+//
+// DEPDELTA_EVAL_SHOW=1 logs the samples judged wrongly; DEPDELTA_EVAL_LIST=1
+// logs every sample's verdict, to compare two versions of the rules.
 
 import (
 	"fmt"
@@ -141,8 +144,14 @@ type tally struct {
 	examples         []string
 }
 
+// listAll makes every verdict visible in the log (DEPDELTA_EVAL_LIST).
+var listAll = os.Getenv("DEPDELTA_EVAL_LIST") != ""
+
 func (c *tally) add(level Level, label string, v Verdict, keepExamples bool, wantClean bool) {
 	c.total++
+	if listAll {
+		fmt.Printf("VERDICT\t%s\t%s\t%s\t%v\n", c.name, label, level, v.Reasons)
+	}
 	switch level {
 	case Malicious:
 		c.mal++

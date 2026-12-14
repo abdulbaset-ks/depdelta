@@ -50,6 +50,16 @@ const (
 	RuleMiner        Rule = "crypto-miner"   // carries a cryptocurrency miner's settings: a wallet address, a mining pool
 )
 
+// Facts and behaviors for comparing releases: dependencies nothing uses,
+// whether the code changed at all, and what binding.gyp runs.
+const (
+	RuleGypCommand  Rule = "gyp-command"       // a command expansion in binding.gyp, run by node-gyp at install (Snippet is the command)
+	RuleUnusedDep   Rule = "unused-dependency" // a declared dependency nothing in the package uses (Snippet is its name)
+	RuleDynamicLoad Rule = "dynamic-load"      // loads modules by a computed name (File is the first such file)
+	RuleCodeDigest  Rule = "code-digest"       // a digest of the code files (Snippet), to see whether a release changed code
+	RuleNativeBuild Rule = "native-build"      // the package has a binding.gyp, which npm builds at install
+)
+
 // Finding is one occurrence of a rule.
 type Finding struct {
 	Rule Rule   `json:"rule"`
@@ -225,6 +235,7 @@ var generic = join(
 		pat(RuleDownloadExec, "powershell", `(?i)powershell(?:\.exe)?\b[^\n]{0,100}\s-(?:e|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}`),
 		pat(RuleDownloadExec, "certutil|bitsadmin", `(?i)certutil(?:\.exe)?\s+-urlcache|bitsadmin(?:\.exe)?\s+/transfer`),
 		pat(RulePersistence, "crontab|/etc/cron.|currentversion|schtasks|launchagents|startup|authorized_keys|createshortcut", `(?i)\bcrontab\s+-|/etc/cron\.|\\+CurrentVersion\\+Run\b|schtasks(?:\.exe)?\s+/create|Library/LaunchAgents|Start Menu[\\/]+Programs[\\/]+Startup|\.ssh/authorized_keys|\.CreateShortcut\(`),
+		pat(RulePersistence, ".vscode|.claude|.cursor|workflows", `(?:`+configTarget+`)[\s\S]{0,300}?(?:`+fileWrite+`)|(?:`+fileWrite+`)[\s\S]{0,300}?(?:`+configTarget+`)`),
 		pat(RuleDecodeExec, "base64", `(?i)\bbase64\s+(?:-d|--decode|-D)\b[^\n]{0,60}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`),
 		pat(RuleTempExec, "/tmp/|/dev/shm/|temp|tmpdir", `(?i)['"\x60](?:/tmp/|/var/tmp/|/dev/shm/|%TEMP%[\\/]|%APPDATA%[\\/]|[A-Z]:\\{1,2}Windows\\{1,2}Temp\\{1,2}|AppData\\{1,2}Local\\{1,2}Temp\\{1,2})[^'"\x60\n]{0,80}\.(?:pyz|pyc|sh|exe|bin|elf|dll|so|vbs|ps1|bat|cmd|scr|jar|run)['"\x60]`),
 		pat(RuleNetwork, "curl|wget", `[\[(,]\s*['"](?:curl|wget)(?:\.exe)?['"]\s*[,\])]`),
@@ -237,6 +248,19 @@ var generic = join(
 		pat(RuleMiner, "stratum+", `(?i)\bstratum\+(?:tcp|ssl|tls)://`),
 		pat(RuleMiner, "donate-level", `(?i)--donate-level\b`),
 	),
+)
+
+// Settings files that make an editor, an AI coding agent or CI run a
+// command later: a VS Code task that runs when a folder opens, Claude Code
+// hooks, Cursor rules, a GitHub Actions workflow. The 2026 npm worms wrote
+// these into the projects they infected to run again. Only code that writes
+// to them counts; mentioning them is ordinary for editor tooling.
+const (
+	configTarget = `\.vscode['"\x60]?\s*[,/\\+]\s*['"\x60]?(?:tasks|settings)\.json|\.claude['"\x60]?\s*[,/\\+]\s*['"\x60]?[\w-]|` +
+		`\.cursor['"\x60]?\s*[,/\\+]\s*['"\x60]?rules|\.github['"\x60]?\s*[,/\\+]\s*['"\x60]?workflows`
+	fileWrite = `\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|outputFileSync|outputFile|outputJsonSync|outputJson|` +
+		`writeJsonSync|writeJson|copyFileSync|copyFile|cpSync|write_text|write_bytes)\s*\(|\bjson\.dump\s*\(|\bfs::write\s*\(|` +
+		`\bopen\s*\([^\n]{0,200}?['"][wa]\+?b?['"]\s*\)`
 )
 
 // netModules are keywords for importing Node's network modules.
@@ -362,8 +386,10 @@ func Scan(files []File) []Finding {
 			s.cargoMeta(f)
 		}
 	}
+	s.nativeBuild(files)
 	s.followInstallFiles(files)
 	s.entryPoints(files)
+	s.dependencyUse(files)
 	for _, f := range files {
 		s.file(f)
 	}
@@ -551,33 +577,56 @@ func (s *scanner) pkgInfoMeta(f File) {
 	}
 }
 
-// cargoMeta reads the [package] version and [dependencies] names of a
-// Cargo.toml without a full TOML parser; it only needs names.
+// cargoMeta reads the [package] version and the names of the
+// [dependencies] and [build-dependencies] of a Cargo.toml (also per
+// target) without a full TOML parser; it only needs names.
 func (s *scanner) cargoMeta(f File) {
 	section := ""
 	for _, line := range strings.Split(string(f.Data), "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "[") {
 			section = strings.Trim(t, "[] ")
+			if name, ok := cargoDepTable(section); ok && name != "" {
+				s.meta(RuleDependency, f.Path, name)
+			}
 			continue
 		}
-		switch {
-		case section == "package":
+		if section == "package" {
 			if m := cargoPkgVersion.FindStringSubmatch(t); m != nil {
 				s.meta(RuleVersion, f.Path, m[1])
 			}
-		case section == "dependencies":
+			continue
+		}
+		if name, ok := cargoDepTable(section); ok && name == "" {
 			if m := cargoDepLine.FindStringSubmatch(t); m != nil {
 				s.meta(RuleDependency, f.Path, m[1])
 			}
-		case strings.HasPrefix(section, "dependencies."):
-			s.meta(RuleDependency, f.Path, strings.TrimPrefix(section, "dependencies."))
 		}
 	}
 }
 
+// cargoDepTable reports a table of runtime or build dependencies:
+// "dependencies" (ok, no name), "build-dependencies.cc" (ok, name "cc"),
+// "target.'cfg(unix)'.dependencies.libc". Dev-dependencies are only used by
+// tests and examples.
+func cargoDepTable(section string) (name string, ok bool) {
+	m := cargoDepSection.FindStringSubmatch(section)
+	if m == nil {
+		return "", false
+	}
+	return strings.Trim(m[1], `"' `), true
+}
+
+var cargoDepSection = regexp.MustCompile(`^(?:target\.(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^.'"]+)\.)?(?:build-)?dependencies(?:\.(.+))?$`)
+
 // IsMeta reports rules that record manifest facts rather than behavior.
-func IsMeta(r Rule) bool { return r == RuleDependency || r == RuleVersion || r == RuleEntry }
+func IsMeta(r Rule) bool {
+	switch r {
+	case RuleDependency, RuleVersion, RuleEntry, RuleUnusedDep, RuleDynamicLoad, RuleCodeDigest, RuleNativeBuild:
+		return true
+	}
+	return false
+}
 
 func (s *scanner) add(f Finding) {
 	if s.seen == nil {
