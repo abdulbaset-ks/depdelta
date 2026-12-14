@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 - 2026-12-14
 
 - Upgrades are judged file by file, so code injected into a trusted package
   is reported even when the package already had the same behavior elsewhere.

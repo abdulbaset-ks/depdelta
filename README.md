@@ -233,7 +233,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: abdulbaset-ks/depdelta@v0.2.0
+      - uses: abdulbaset-ks/depdelta@v0.3.0
         with:
           fail-on: high,malicious-code
 ```
