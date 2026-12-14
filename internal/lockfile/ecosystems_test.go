@@ -280,3 +280,15 @@ DEPENDENCIES
 		t.Errorf("warnings: %q", lf.Warnings)
 	}
 }
+
+func TestGemfileSeveralRemotes(t *testing.T) {
+	// Bundler 1.x: one GEM section, several remotes, private one last.
+	data := []byte("GEM\n  remote: https://rubygems.org/\n  remote: https://gems.example.com/\n  specs:\n    rails (7.0.0)\n    secret (1.0.0)\n\nDEPENDENCIES\n  rails\n")
+	lf, err := Parse("Gemfile.lock", FormatGemfile, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lf.Packages) != 2 || len(lf.Warnings) != 1 || !strings.Contains(lf.Warnings[0], "2 gems come from a section that lists rubygems.org and other gem servers") {
+		t.Errorf("packages %+v, warnings %q", lf.Packages, lf.Warnings)
+	}
+}

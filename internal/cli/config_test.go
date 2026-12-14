@@ -172,7 +172,7 @@ func TestConfigEditedByTheChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = runCLI(t, dir, "--base", "main", "--offline", "-f", "markdown")
-	if !strings.Contains(r.stdout, "this change deletes .depdelta.yml") {
+	if i := strings.Index(r.stdout, "**Policy changed:** this change deletes .depdelta.yml"); i < 0 || i > strings.Index(r.stdout, "####") {
 		t.Errorf("delete: exit %d\n%s", r.code, r.stdout)
 	}
 	// Unchanged: no note.
@@ -180,5 +180,34 @@ func TestConfigEditedByTheChange(t *testing.T) {
 	r = runCLI(t, dir, "--base", "main", "--offline", "-f", "json")
 	if strings.Contains(r.stdout, "this change") || r.code != ExitOK {
 		t.Errorf("unchanged: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestConfigSymlinkIsNotAnEdit(t *testing.T) {
+	dir := newRepo(t)
+	write(t, filepath.Join(dir, "conf", "depdelta.yml"), []byte("fail-on-flags: []\n"))
+	if err := os.Symlink("conf/depdelta.yml", filepath.Join(dir, ".depdelta.yml")); err != nil {
+		t.Skip(err)
+	}
+	git(t, dir, "add", "-A")
+	git(t, dir, "commit", "-q", "-m", "linked config")
+	write(t, filepath.Join(dir, "requirements.txt"), []byte("idna==3.6\n"))
+	r := runCLI(t, dir, "--base", "HEAD", "--offline")
+	if strings.Contains(r.stdout, "this change") {
+		t.Errorf("unchanged link reported as an edit:\n%s", r.stdout)
+	}
+	// Editing the target is an edit.
+	write(t, filepath.Join(dir, "conf", "depdelta.yml"), []byte("fail-on-flags: [major]\n"))
+	r = runCLI(t, dir, "--base", "HEAD", "--offline")
+	if !strings.Contains(r.stdout, "this change edits .depdelta.yml") {
+		t.Errorf("target edit not reported:\n%s", r.stdout)
+	}
+}
+
+func TestLicenseDeniedNeedsAPolicy(t *testing.T) {
+	dir := newRepo(t)
+	r := runCLI(t, dir, "--base", "main", "--offline", "--fail-on", "license-denied")
+	if r.code != ExitError || !strings.Contains(r.stderr, "license-denied needs a licenses section") {
+		t.Errorf("exit %d: %s", r.code, r.stderr)
 	}
 }

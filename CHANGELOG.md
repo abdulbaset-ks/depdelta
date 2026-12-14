@@ -40,6 +40,13 @@ All notable changes to this project are documented here. This project follows
 - Releases come with signed build provenance attestations for every archive
   and for `checksums.txt`; workflow actions are pinned to commit SHAs. See [docs/verify.md](docs/verify.md).
 - Fixed versions from OSV `GIT` ranges (commit hashes) are no longer shown.
+- Reports put a "policy changed" warning first when the change edits
+  `.depdelta.yml`; JSON has it as `config_changes`.
+- `--fail-on license-denied` without a `licenses` section is an error
+  instead of a gate that can never fail.
+- Go pseudo-versions sort before the release they precede.
+- pnpm and Yarn Berry mark a package direct only in the version (and real
+  name, for aliases) the project depends on.
 
 ## 0.2.0 - 2026-12-13
 

@@ -1,6 +1,10 @@
 package analyze
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
+)
 
 // Ignore suppresses findings the project has reviewed and accepted. ID
 // matches a vulnerability by its id or any alias; Package, Version and
@@ -101,7 +105,7 @@ func (e Ignore) matches(f *File, c *Change) bool {
 	if len(c.To) == 0 {
 		return false // a removal brings in nothing to suppress
 	}
-	if e.Package != "" && !strings.EqualFold(e.Package, c.Name) {
+	if e.Package != "" && !strings.EqualFold(e.Package, c.Name) && !(f.Ecosystem == lockfile.PyPI && lockfile.SameName(lockfile.PyPI, e.Package, c.Name)) {
 		return false
 	}
 	// A version must be one the change brings in, not a copy that was

@@ -69,6 +69,7 @@ func markTransitive(pkgs []Package, direct map[string]bool) {
 		return
 	}
 	for i := range pkgs {
-		pkgs[i].Transitive = !direct[pkgs[i].Name]
+		p := pkgs[i]
+		pkgs[i].Transitive = !direct[p.Name] && !direct[p.Name+"@"+p.Version]
 	}
 }

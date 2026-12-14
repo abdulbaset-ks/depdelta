@@ -143,6 +143,9 @@ type Result struct {
 	CodeInspected   bool `json:"code_inspected"`
 	// Notes are problems that limited the analysis.
 	Notes []string `json:"notes,omitempty"`
+	// ConfigChanges say when the change itself adds, edits or deletes the
+	// config that judged it. Reports show them first.
+	ConfigChanges []string `json:"config_changes,omitempty"`
 	// Ignored lists findings suppressed by the repository config.
 	Ignored []Ignored `json:"ignored,omitempty"`
 }
@@ -404,8 +407,21 @@ func newestOld(w work) (lockfile.Package, bool) {
 // change, and the license policy must not trust it over the registry. The
 // lockfile's value is used when deps.dev has none (or is not asked).
 func license(p lockfile.Package, info depsdev.Info) string {
-	if len(info.Licenses) > 0 {
-		return strings.Join(info.Licenses, " AND ")
+	switch len(info.Licenses) {
+	case 0:
+	case 1:
+		return info.Licenses[0]
+	default:
+		// Every listed license applies. Parenthesize each, since an entry
+		// can be an OR expression and AND binds tighter than OR.
+		parts := make([]string, len(info.Licenses))
+		for i, l := range info.Licenses {
+			parts[i] = l
+			if strings.Contains(strings.ToUpper(l), " OR ") {
+				parts[i] = "(" + l + ")"
+			}
+		}
+		return strings.Join(parts, " AND ")
 	}
 	return p.License
 }

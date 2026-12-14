@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -195,6 +196,9 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if slices.Contains(policy.Flags, analyze.FlagLicenseDenied) && (cfg == nil || cfg.Licenses.Empty()) {
+		return 0, fmt.Errorf("%s: license-denied needs a licenses section in .depdelta.yml to deny anything", source)
+	}
 	if o.sarif == "-" {
 		return 0, errors.New("--sarif needs a file name; use --format sarif to write SARIF to standard output")
 	}
@@ -253,7 +257,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	res.Notes = append(append(configNotes, skippedFiles...), res.Notes...)
+	res.Notes = append(skippedFiles, res.Notes...)
+	res.ConfigChanges = configNotes
 	if cfg != nil {
 		res.ApplyLicensePolicy(cfg.Licenses)
 		ignores, expired := cfg.ActiveIgnores(env.Now())

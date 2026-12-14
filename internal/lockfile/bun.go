@@ -16,6 +16,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		Packages map[string][]json.RawMessage `json:"packages"`
 		// Each workspace's own dependencies, by the name it uses for them.
 		Workspaces map[string]struct {
+			Name                 string            `json:"name"`
 			Dependencies         map[string]string `json:"dependencies"`
 			DevDependencies      map[string]string `json:"devDependencies"`
 			OptionalDependencies map[string]string `json:"optionalDependencies"`
@@ -29,7 +30,8 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		return nil, nil, fmt.Errorf("not a bun.lock: no lockfileVersion")
 	}
 	// A package is direct when a workspace depends on it by the name its
-	// top-level install path uses; nested paths ("a/b") are never direct.
+	// top-level install path uses, or by "<workspace>/<name>" when that
+	// workspace pins its own version; other nested paths ("a/b") are not.
 	var direct map[string]bool
 	if len(lock.Workspaces) > 0 {
 		direct = map[string]bool{}
@@ -37,6 +39,9 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			for _, deps := range []map[string]string{w.Dependencies, w.DevDependencies, w.OptionalDependencies, w.PeerDependencies} {
 				for name := range deps {
 					direct[name] = true
+					if w.Name != "" {
+						direct[w.Name+"/"+name] = true
+					}
 				}
 			}
 		}

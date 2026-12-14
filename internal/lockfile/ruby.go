@@ -24,7 +24,8 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	known := false
 	other := 0
 	private := map[string]int{} // gems from other gem servers, by host
-	remote := ""
+	var remotes []string        // Bundler 1.x lists several in one GEM section
+	mixed := 0
 	for i, raw := range lines(data) {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -33,14 +34,14 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			section = strings.TrimSpace(raw)
 			known = known || gemfileSections[section]
 			inSpecs = false
-			remote = ""
+			remotes = nil
 			continue
 		}
 		if section != "GEM" && section != "GIT" && section != "PATH" && section != "PLUGIN SOURCE" {
 			continue
 		}
 		if r, ok := strings.CutPrefix(raw, "  remote: "); ok {
-			remote = strings.TrimSpace(r)
+			remotes = append(remotes, strings.TrimSpace(r))
 			continue
 		}
 		if raw == "  specs:" {
@@ -59,11 +60,28 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			other++ // from a git repository, a local path or a plugin source
 			continue
 		}
-		if host, public := rubygemsRemote(remote); !public {
+		public, host := false, ""
+		for _, r := range remotes {
+			h, ok := rubygemsRemote(r)
+			public = public || ok
+			if !ok && host == "" {
+				host = h
+			}
+		}
+		if len(remotes) == 0 {
+			public = true
+		}
+		if !public {
 			// A private gem server: the same name on rubygems.org may be a
 			// different gem, so its advisories do not apply.
 			private[host]++
 			continue
+		}
+		if host != "" {
+			// One section lists rubygems.org and another server, so the
+			// lockfile does not say which one each gem comes from. Check it
+			// against rubygems.org, and say so.
+			mixed++
 		}
 		pkgs = append(pkgs, Package{Name: name, Version: version})
 	}
@@ -73,6 +91,9 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	var warnings []string
 	if other > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s from git, local paths or plugin sources", plural(other, "gem")))
+	}
+	if mixed > 0 {
+		warnings = append(warnings, fmt.Sprintf("%s come from a section that lists rubygems.org and other gem servers; they were checked as rubygems.org gems, which may be wrong for private ones", plural(mixed, "gem")))
 	}
 	hosts := make([]string, 0, len(private))
 	for h := range private {

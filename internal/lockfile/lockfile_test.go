@@ -415,3 +415,87 @@ func TestSameName(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectVersionAndAliases(t *testing.T) {
+	transitive := func(lf *Lockfile) map[string]bool {
+		out := map[string]bool{}
+		for _, p := range lf.Packages {
+			out[p.Name+"@"+p.Version] = p.Transitive
+		}
+		return out
+	}
+	pnpm := []byte(`lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      x:
+        specifier: ^2.0.0
+        version: 2.0.0
+      foo:
+        specifier: npm:bar@^1.0.0
+        version: bar@1.0.0
+      y:
+        specifier: ^1.0.0
+        version: 1.0.0(react@18.2.0)
+packages:
+  x@2.0.0: {}
+  x@1.0.0: {}
+  bar@1.0.0: {}
+  y@1.0.0: {}
+`)
+	lf, err := Parse("pnpm-lock.yaml", FormatPnpm, pnpm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"x@2.0.0": false, "x@1.0.0": true, "bar@1.0.0": false, "y@1.0.0": false}
+	if got := transitive(lf); !reflect.DeepEqual(got, want) {
+		t.Errorf("pnpm: %v, want %v", got, want)
+	}
+
+	berry := []byte(`__metadata:
+  version: 8
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+  dependencies:
+    x: "npm:^2.0.0"
+    foo: "npm:bar@^1.0.0"
+
+"x@npm:^2.0.0":
+  version: 2.0.0
+  resolution: "x@npm:2.0.0"
+
+"x@npm:^1.0.0":
+  version: 1.0.0
+  resolution: "x@npm:1.0.0"
+
+"foo@npm:bar@^1.0.0":
+  version: 1.0.0
+  resolution: "bar@npm:1.0.0"
+`)
+	lf, err = Parse("yarn.lock", FormatYarn, berry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = map[string]bool{"x@2.0.0": false, "x@1.0.0": true, "bar@1.0.0": false}
+	if got := transitive(lf); !reflect.DeepEqual(got, want) {
+		t.Errorf("yarn berry: %v, want %v", got, want)
+	}
+}
+
+func TestBunWorkspacePin(t *testing.T) {
+	data := []byte(`{"lockfileVersion": 1,
+  "workspaces": {"": {"name": "root", "dependencies": {"react": "^18"}},
+    "packages/app": {"name": "app", "dependencies": {"react": "^17"}}},
+  "packages": {"react": ["react@18.2.0"], "app/react": ["react@17.0.2"], "react/loose": ["loose@1.0.0"]}}`)
+	lf, err := Parse("bun.lock", FormatBun, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range lf.Packages {
+		if want := p.Name == "loose"; p.Transitive != want {
+			t.Errorf("%s %s transitive=%v", p.Name, p.Version, p.Transitive)
+		}
+	}
+}

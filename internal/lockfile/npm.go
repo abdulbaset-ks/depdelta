@@ -244,6 +244,8 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 	}
 	var pkgs []Package
 	var direct map[string]bool
+	var wsDeps [][2]string          // workspace dependencies: name, range
+	resolved := map[string]string{} // descriptor -> name@version
 	skipped := 0
 	for key, node := range doc {
 		if key == "__metadata" {
@@ -260,8 +262,8 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 					direct = map[string]bool{}
 				}
 				for _, deps := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
-					for name := range deps {
-						direct[name] = true
+					for name, rng := range deps {
+						wsDeps = append(wsDeps, [2]string{name, rng})
 					}
 				}
 			} else {
@@ -275,6 +277,25 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 			version = e.Version
 		}
 		pkgs = append(pkgs, Package{Name: name, Version: version})
+		// The key lists the descriptors this resolution satisfies:
+		// "foo@npm:^1.0.0, foo@npm:^1.2.0".
+		for _, d := range strings.Split(key, ",") {
+			resolved[strings.Trim(strings.TrimSpace(d), `"`)] = name + "@" + version
+		}
+	}
+	// A workspace dependency is direct in the version its descriptor
+	// resolved to, under the real name when it is an alias (npm:bar@^1).
+	for _, d := range wsDeps {
+		name, rng := d[0], d[1]
+		desc := name + "@" + rng
+		if !strings.Contains(rng, ":") {
+			desc = name + "@npm:" + rng
+		}
+		if nv, ok := resolved[desc]; ok {
+			direct[nv] = true
+		} else {
+			direct[name] = true
+		}
 	}
 	markTransitive(pkgs, direct)
 	var warnings []string
@@ -311,8 +332,8 @@ func (l *pnpmLock) addDirect(direct map[string]bool) map[string]bool {
 		if direct == nil {
 			direct = map[string]bool{}
 		}
-		for name := range deps {
-			direct[name] = true
+		for name, node := range deps {
+			direct[pnpmDirectKey(name, node)] = true
 		}
 	}
 	add(l.Dependencies)
@@ -331,6 +352,40 @@ func (l *pnpmLock) addDirect(direct map[string]bool) map[string]bool {
 		}
 	}
 	return direct
+}
+
+// pnpmDirectKey returns "name@version" for one direct dependency entry,
+// with the real name when it is an alias, or just the name when the entry
+// does not say which version (a link or an unknown shape).
+func pnpmDirectKey(name string, node yaml.Node) string {
+	ver := node.Value
+	if node.Kind == yaml.MappingNode {
+		var e struct {
+			Version string `yaml:"version"`
+		}
+		if node.Decode(&e) != nil {
+			return name
+		}
+		ver = e.Version
+	}
+	if ver == "" || strings.Contains(ver, ":") {
+		return name // link:, file:, workspace:
+	}
+	if i := strings.Index(ver, "("); i >= 0 {
+		ver = ver[:i] // v6/v9 peer suffix
+	}
+	if strings.HasPrefix(ver, "/") || strings.LastIndex(ver, "@") > 0 {
+		// An alias: "bar@1.0.0" (v6, v9) or "/bar/1.0.0" (v5).
+		if n, v := parsePnpmKey(ver); n != "" && v != "" {
+			v, _, _ = strings.Cut(v, "_")
+			return n + "@" + v
+		}
+		return name
+	}
+	if i := strings.Index(ver, "_"); i >= 0 {
+		ver = ver[:i] // v5 peer suffix: 1.0.0_react@17.0.2
+	}
+	return name + "@" + ver
 }
 
 func parsePnpm(data []byte) ([]Package, []string, error) {

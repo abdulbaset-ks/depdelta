@@ -1,8 +1,11 @@
 package diff
 
 import (
+	"regexp"
 	"strings"
 )
+
+var goPseudo = regexp.MustCompile(`^(\d+\.\d+\.\d+)-0\.(\d{14})-[0-9a-f]{12}$`)
 
 // CompareVersions orders two version strings. It understands the common
 // shapes used by npm, PyPI, Go and Cargo (semver, PEP 440 and Go
@@ -88,6 +91,9 @@ func (t token) compare(o token) int {
 
 // preRank orders well-known pre-release labels.
 func preRank(s string) int {
+	if strings.HasPrefix(s, "~") {
+		return -1 // a Go pseudo-version: before any named pre-release
+	}
 	switch s {
 	case "dev":
 		return 0
@@ -111,6 +117,12 @@ func tokenize(v string) []token {
 	}
 	if i := strings.IndexByte(v, '!'); i >= 0 {
 		v = v[i+1:] // PEP 440 epochs are rare; ignore them
+	}
+	// A Go pseudo-version "X.Y.Z-0.<timestamp>-<hash>" is a commit before
+	// X.Y.Z: a pre-release ordered by its timestamp. (The other form,
+	// "X.Y.Z-pre.0.<timestamp>-<hash>", already sorts after X.Y.Z-pre.)
+	if m := goPseudo.FindStringSubmatch(v); m != nil {
+		return append(tokenize(m[1]), token{kind: kindPre, str: "~" + m[2]})
 	}
 	var out []token
 	for i := 0; i < len(v); {

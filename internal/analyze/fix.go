@@ -253,6 +253,17 @@ func remedy(v Vuln, c diff.Change, t tool) *Remedy {
 	}
 	installed := highestVersion(v.Versions)
 	r.Command, r.Hint = command(t, c.Name, r.Version, installed, r.Transitive, len(c.To) > 1)
+	if len(v.Versions) > 1 && r.Command != "" {
+		// The command moves one copy; the others stay where they are.
+		vs := append([]string(nil), v.Versions...)
+		sort.Slice(vs, func(i, j int) bool { return diff.CompareVersions(vs[i], vs[j]) < 0 })
+		note := fmt.Sprintf("%d affected copies are installed (%s) and the command updates one; check the others after running it", len(vs), strings.Join(vs, ", "))
+		if r.Hint != "" {
+			r.Hint += "; " + note
+		} else {
+			r.Hint = note
+		}
+	}
 	return r
 }
 

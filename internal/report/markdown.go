@@ -49,6 +49,9 @@ func renderMarkdown(d Data, rowLimit int) string {
 	s := Summarize(r)
 	b.WriteString(Marker + "\n")
 	b.WriteString("### 📦 Dependency changes\n\n")
+	for _, n := range r.ConfigChanges {
+		fmt.Fprintf(b, "> [!WARNING]\n> **Policy changed:** %s.\n\n", esc(n))
+	}
 
 	if s.Changes == 0 {
 		if len(r.Files) == 0 {

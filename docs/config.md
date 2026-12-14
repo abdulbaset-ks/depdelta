@@ -81,11 +81,12 @@ licenses:
   base license.
 - Text that is not an SPDX expression, such as `SEE LICENSE IN LICENSE.md`,
   is judged as a whole, so it fails an `allow` list.
-- The license is the one depdelta already shows: from the lockfile when it
-  records one (npm v7+), otherwise from [deps.dev](https://deps.dev).
-  Packages whose license is unknown are not flagged, which includes every
-  package except npm lockfile entries when running with `--offline` or
-  `--no-metadata`.
+- The license is the one depdelta already shows: from the registry, through
+  [deps.dev](https://deps.dev), and from the lockfile (npm v7+, Composer)
+  only when deps.dev has none. A pull request can write anything into a
+  lockfile, so the registry wins. Packages whose license is unknown are not
+  flagged, which includes every package except npm and Composer lockfile
+  entries when running with `--offline` or `--no-metadata`.
 - Removed packages are never flagged.
 
 ### `ignore`

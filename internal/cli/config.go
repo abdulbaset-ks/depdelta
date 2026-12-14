@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -63,22 +64,70 @@ func configChanges(ctx context.Context, o options, env Env, base string) []strin
 	}
 	var notes []string
 	for _, rel := range rels {
-		old, oldOK, err := repo.Show(ctx, base, rel)
-		if err != nil {
-			continue
-		}
-		cur, err := os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(rel)))
-		curOK := err == nil
-		switch {
-		case oldOK && !curOK:
+		switch configDiff(ctx, repo, base, rel, 0) {
+		case "deleted":
 			notes = append(notes, fmt.Sprintf("this change deletes %s, so its policy no longer applies; review that deletion", rel))
-		case !oldOK && curOK:
+		case "added":
 			notes = append(notes, fmt.Sprintf("this change adds %s, and its policy was used to judge the change; review that file", rel))
-		case oldOK && curOK && !bytes.Equal(old, cur):
+		case "edited":
 			notes = append(notes, fmt.Sprintf("this change edits %s, and the edited policy was used to judge the change; review that edit", rel))
 		}
 	}
 	return notes
+}
+
+// configDiff compares a file at the base commit with the work tree and
+// returns "added", "deleted", "edited" or "". A symbolic link is compared as
+// a link (git stores its target path), and then its target is compared too,
+// when the target is inside the repository.
+func configDiff(ctx context.Context, repo *gitutil.Repo, base, rel string, depth int) string {
+	old, oldOK, err := repo.Show(ctx, base, rel)
+	if err != nil || depth > 4 {
+		return ""
+	}
+	abs := filepath.Join(repo.Root, filepath.FromSlash(rel))
+	fi, err := os.Lstat(abs)
+	curOK := err == nil
+	var cur []byte
+	isLink := curOK && fi.Mode()&os.ModeSymlink != 0
+	if isLink {
+		target, err := os.Readlink(abs)
+		if err != nil {
+			return ""
+		}
+		cur = []byte(filepath.ToSlash(target))
+	} else if curOK {
+		if cur, err = os.ReadFile(abs); err != nil {
+			curOK = false
+		}
+	}
+	switch {
+	case oldOK && !curOK:
+		return "deleted"
+	case !oldOK && curOK:
+		return "added"
+	case !oldOK || !bytes.Equal(old, cur):
+		if oldOK {
+			return "edited"
+		}
+		return ""
+	}
+	if !isLink {
+		return ""
+	}
+	// The link is unchanged; its target may not be.
+	target := string(cur)
+	if path.IsAbs(target) {
+		return ""
+	}
+	next := path.Clean(path.Join(path.Dir(rel), target))
+	if next == ".." || strings.HasPrefix(next, "../") {
+		return ""
+	}
+	if configDiff(ctx, repo, base, next, depth+1) != "" {
+		return "edited"
+	}
+	return ""
 }
 
 // realPath resolves symbolic links and, on Windows, short 8.3 names, so two

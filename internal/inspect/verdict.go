@@ -199,7 +199,8 @@ var verdictRules = []rule{
 		return f.same(rs(RuleXor), rs(RuleExec, RuleDynamicCode, RuleDrop), rs(RuleDecode, RuleNetwork, RuleIPURL, RuleEncoded))
 	}},
 	{Malicious, "starts a cryptocurrency miner", func(f facts) bool {
-		return f.same(rs(RuleMiner), rs(RuleExec, RuleBackground, RuleDownloadExec)) || f.hookDoes(RuleMiner)
+		return f.same(rs(RuleMiner), rs(RuleExec, RuleBackground, RuleDownloadExec)) ||
+			(f.hook() && f.hookDoes(RuleMiner) && f.hookDoes(RuleExec, RuleBackground, RuleDownloadExec))
 	}},
 	{Malicious, "uses a placeholder version and runs code at install time", func(f facts) bool {
 		return f.has(RuleOddVersion) && f.hook() && f.hookDoes(RuleNetwork, RuleExec, RuleSystemInfo, RuleEnvHarvest, RuleIPURL, RuleExfil, RuleDecode)

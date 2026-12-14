@@ -191,6 +191,9 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 			fmt.Fprintf(b, "    %s- %s: %s%s\n", p.dim, ignoredWhat(i), ignoredWhy(i), p.reset)
 		}
 	}
+	for _, n := range r.ConfigChanges {
+		fmt.Fprintf(b, "  %swarning: %s%s\n", p.yellow+p.bold, n, p.reset)
+	}
 	if len(d.Violations) > 0 {
 		fmt.Fprintf(b, "\n%sFAILED%s (%s): %s\n", p.red+p.bold, p.reset, PolicyLabel(d), plural(len(d.Violations), "problem"))
 		for _, v := range d.Violations {

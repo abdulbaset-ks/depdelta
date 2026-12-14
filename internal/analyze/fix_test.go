@@ -1,6 +1,7 @@
 package analyze
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
@@ -208,5 +209,19 @@ func TestPackageFix(t *testing.T) {
 	}
 	if packageFix(nil, diff.Change{}, tool{}) != nil {
 		t.Error("no vulnerabilities should give no fix")
+	}
+}
+
+func TestRemedyNamesOtherCopies(t *testing.T) {
+	v := Vuln{Vuln: osv.Vuln{ID: "GHSA-c2qf", Ranges: []osv.Range{
+		{Type: "SEMVER", Events: []osv.Event{{Kind: "introduced", Version: "0"}, {Kind: "fixed", Version: "5.7.2"}}},
+		{Type: "SEMVER", Events: []osv.Event{{Kind: "introduced", Version: "7.0.0"}, {Kind: "fixed", Version: "7.5.2"}}},
+	}}, Versions: []string{"5.7.1", "7.5.1"}}
+	computeFix(&v)
+	c := diff.Change{Name: "semver", Kind: diff.Added, To: []string{"5.7.1", "7.5.1"},
+		New: []lockfile.Package{{Name: "semver", Version: "7.5.1"}, {Name: "semver", Version: "5.7.1", Transitive: true}}}
+	pf := packageFix([]Vuln{v}, c, tool{name: lockfile.ToolNpm})
+	if pf.Remedy.Version != "7.5.2" || !strings.Contains(pf.Remedy.Hint, "2 affected copies are installed (5.7.1, 7.5.1)") {
+		t.Errorf("remedy = %+v", pf.Remedy)
 	}
 }

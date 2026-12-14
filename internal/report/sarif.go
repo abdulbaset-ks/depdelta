@@ -174,9 +174,9 @@ func SARIF(w io.Writer, d Data) error {
 		Results: b.results,
 	}
 	// Problems that limited the analysis are worth seeing next to the alerts.
-	if len(d.Result.Notes) > 0 {
+	if notes := append(append([]string{}, d.Result.ConfigChanges...), d.Result.Notes...); len(notes) > 0 {
 		inv := sarifInvocation{ExecutionSuccessful: true}
-		for _, n := range d.Result.Notes {
+		for _, n := range notes {
 			inv.Notifications = append(inv.Notifications, sarifNotification{Level: "warning", Message: sarifText{inspect.Sanitize(n)}})
 		}
 		run.Invocations = []sarifInvocation{inv}

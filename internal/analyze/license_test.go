@@ -208,3 +208,30 @@ func TestRegistryLicenseWins(t *testing.T) {
 		t.Errorf("without registry data the lockfile license is used, got %q", got)
 	}
 }
+
+func TestSeveralRegistryLicenses(t *testing.T) {
+	// Every listed license applies; an OR entry must stay grouped.
+	got := license(lockfile.Package{}, depsdev.Info{Licenses: []string{"GPL-3.0-only", "MIT OR Apache-2.0"}})
+	if got != "GPL-3.0-only AND (MIT OR Apache-2.0)" {
+		t.Fatalf("license = %q", got)
+	}
+	if (LicensePolicy{Deny: []string{"GPL-3.0-only"}}).Accepts(got) {
+		t.Error("a denied license joined with an OR expression got through")
+	}
+	if (LicensePolicy{Allow: []string{"MIT"}}).Accepts(license(lockfile.Package{}, depsdev.Info{Licenses: []string{"MIT OR GPL-3.0-only", "Apache-2.0"}})) {
+		t.Error("Apache-2.0 is not allowed")
+	}
+}
+
+func TestIgnorePyPINameSpelling(t *testing.T) {
+	// Lockfiles store normalized PyPI names; entries may use the display name.
+	r := &Result{Files: []File{{Path: "requirements.txt", Ecosystem: "PyPI", Changes: []Change{{
+		Name: "ruamel-yaml", Kind: "added", To: []string{"0.17.21"},
+		Introduced: []Vuln{{Vuln: osv.Vuln{ID: "GHSA-x"}, Versions: []string{"0.17.21"}}},
+		Flags:      []Flag{FlagVulnerable},
+	}}}}}
+	r.ApplyIgnores([]Ignore{{Package: "ruamel.yaml", Reason: "reviewed"}})
+	if len(r.Ignored) != 1 || len(r.Files[0].Changes[0].Introduced) != 0 {
+		t.Errorf("ignored %+v", r.Ignored)
+	}
+}
