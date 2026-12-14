@@ -57,7 +57,7 @@ func Text(w io.Writer, d Data, o TextOptions) error {
 		}
 		width := 0
 		for _, c := range f.Changes {
-			width = max(width, utf8.RuneCountInString(c.Name+" "+versions(c)))
+			width = max(width, utf8.RuneCountInString(changeLabel(c)))
 		}
 		width = min(width, 60)
 		for _, c := range f.Changes {
@@ -77,7 +77,7 @@ var kindLabel = map[diff.Kind]string{
 }
 
 func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions, p palette, width int) {
-	label := c.Name + " " + versions(c)
+	label := changeLabel(c)
 	pad := max(width-utf8.RuneCountInString(label), 0)
 	color := ""
 	switch c.Kind {
@@ -94,6 +94,9 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 	const indent = "      "
 	for _, v := range c.Introduced {
 		fmt.Fprintf(b, "%s%s%s %s%s %s (%s)\n", indent, p.severity(v.Severity), strings.ToUpper(v.Severity.String()), v.ID, p.reset, vulnTitle(v), fixedNote(v))
+	}
+	if len(c.Introduced) > 0 && d.uncounted(c) {
+		fmt.Fprintf(b, "%s%s%s%s\n", indent, p.dim, uncountedNote, p.reset)
 	}
 	for _, f := range otherFlags(c) {
 		color := p.yellow
@@ -163,6 +166,12 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 		fmt.Fprintf(b, "  %svulnerabilities: %d introduced (%s)%s", p.red, s.IntroducedTotal, severityCounts(s.Introduced), p.reset)
 		if s.Resolved > 0 {
 			fmt.Fprintf(b, ", %d resolved", s.Resolved)
+		}
+		if s.DevIntroduced > 0 {
+			fmt.Fprintf(b, "; %d in dev dependencies", s.DevIntroduced)
+			if d.RuntimeOnly {
+				b.WriteString(", not counted toward the policy")
+			}
 		}
 		b.WriteString("\n")
 	case s.Resolved > 0:

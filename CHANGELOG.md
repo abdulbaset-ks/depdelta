@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Dev dependencies: changes whose new versions are needed only for
+  development are tagged `(dev)` in text and Markdown reports, `"dev": true`
+  in JSON, and "dev dependency" in SARIF messages. The marker is read from
+  npm (`"dev"`), pnpm (`dev`, or the v9 dependency graph), Pipfile.lock
+  (`develop`), poetry.lock (category or groups), uv.lock (dev groups, through
+  the dependency graph), Composer (`packages-dev`) and Bun (direct
+  `devDependencies` no other package shares). When a lockfile does not say,
+  the package counts as runtime.
+- `--vulnerability-scope runtime` (config key `vulnerability-scope`, Action
+  input `vulnerability-scope`) leaves vulnerabilities in dev-only changes out
+  of the `fail-on` severity. They stay listed, marked "not counted toward the
+  policy". Flags such as `malicious-code` and `install-script` still fail
+  for dev dependencies. The default, `all`, is unchanged.
+- The JSON summary counts introduced vulnerabilities in dev dependencies as
+  `dev_introduced_vulns`.
+
 ## 0.3.0 - 2026-12-14
 
 - Upgrades are judged file by file, so code injected into a trusted package

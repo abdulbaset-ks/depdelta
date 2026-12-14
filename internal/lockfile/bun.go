@@ -33,19 +33,28 @@ func parseBun(data []byte) ([]Package, []string, error) {
 	// top-level install path uses, or by "<workspace>/<name>" when that
 	// workspace pins its own version; other nested paths ("a/b") are not.
 	var direct map[string]bool
+	// devDirect and runtimeDirect split the top-level names workspaces
+	// depend on by section.
+	devDirect, runtimeDirect := map[string]bool{}, map[string]bool{}
 	if len(lock.Workspaces) > 0 {
 		direct = map[string]bool{}
 		for _, w := range lock.Workspaces {
-			for _, deps := range []map[string]string{w.Dependencies, w.DevDependencies, w.OptionalDependencies, w.PeerDependencies} {
+			for i, deps := range []map[string]string{w.Dependencies, w.DevDependencies, w.OptionalDependencies, w.PeerDependencies} {
 				for name := range deps {
 					direct[name] = true
 					if w.Name != "" {
 						direct[w.Name+"/"+name] = true
 					}
+					if i == 1 {
+						devDirect[name] = true
+					} else {
+						runtimeDirect[name] = true
+					}
 				}
 			}
 		}
 	}
+	required := bunRequired(lock.Packages)
 	var pkgs []Package
 	skipped := 0
 	for key, entry := range lock.Packages {
@@ -62,13 +71,50 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			skipped++ // workspace:, github:, file:, link: or a tarball URL
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]})
+		// bun.lock has no dev marker. A top-level install is dev-only when
+		// workspaces list it only under devDependencies and no package
+		// depends on it, since a runtime package could share the hoisted
+		// copy. Transitive packages are left unknown (false).
+		dev := devDirect[key] && !runtimeDirect[key] && !required[key]
+		pkgs = append(pkgs, Package{Name: name, Version: version, Transitive: direct != nil && !direct[key], Dev: dev})
 	}
 	var warnings []string
 	if skipped > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s not installed from the registry", plural(skipped, "entry")))
 	}
 	return pkgs, warnings, nil
+}
+
+// bunRequired returns every name some package entry depends on, from the
+// metadata object that follows "name@version" in each entry. An entry
+// whose metadata cannot be read makes every name count, since its
+// dependencies are unknown.
+func bunRequired(pkgs map[string][]json.RawMessage) map[string]bool {
+	required := map[string]bool{}
+	for _, entry := range pkgs {
+		for _, raw := range entry[min(1, len(entry)):] {
+			var meta struct {
+				Dependencies         map[string]string `json:"dependencies"`
+				OptionalDependencies map[string]string `json:"optionalDependencies"`
+				PeerDependencies     map[string]string `json:"peerDependencies"`
+			}
+			if len(raw) == 0 || raw[0] != '{' {
+				continue
+			}
+			if json.Unmarshal(raw, &meta) != nil {
+				for key := range pkgs {
+					required[key] = true
+				}
+				return required
+			}
+			for _, deps := range []map[string]string{meta.Dependencies, meta.OptionalDependencies, meta.PeerDependencies} {
+				for name := range deps {
+					required[name] = true
+				}
+			}
+		}
+	}
+	return required
 }
 
 // stripJSONC turns JSON with comments and trailing commas, as Bun writes

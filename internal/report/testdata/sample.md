@@ -4,9 +4,9 @@
 > [!CAUTION]
 > **1 package has code that looks malicious.** Review before merging or installing.
 
-**9 changes** in 2 files: 3 added, 4 upgraded, 1 downgraded, 1 removed · flags: 1 malicious-code, 1 typosquat, 1 provenance-lost, 1 install-script, 1 recent, 1 new-publisher, 1 license-changed, 1 major
+**10 changes** in 2 files: 3 added, 5 upgraded, 1 downgraded, 1 removed · flags: 1 malicious-code, 1 typosquat, 1 provenance-lost, 1 install-script, 1 recent, 1 new-publisher, 1 license-changed, 1 major
 
-❌ **Check failed** (`--fail-on high`): 1 problem
+❌ **Check failed** (`--fail-on high --vulnerability-scope runtime`): 1 problem
 
 #### Needs attention
 
@@ -17,6 +17,7 @@
 | `express`<br><sub>web/package-lock.json</sub> | 4.17.1 | 🟡 **moderate** [GHSA-rv95-896h-c2vc](https://osv.dev/vulnerability/GHSA-rv95-896h-c2vc): Express.js Open Redirect in malformed URLs · fixed in 4.19.2 |
 | `lodahs`<br><sub>web/package-lock.json</sub> | 1.0.0 | 🎭 name looks like the popular package lodash \(swaps two letters\) |
 | `@scope/ui-kit`<br><sub>web/package-lock.json</sub> | 2.4.1 → 2.4.2 | 🔓 published without the provenance or trusted publishing the previous version had \(a sign of a stolen token\) |
+| `vitest` <sub>dev</sub><br><sub>web/package-lock.json</sub> | 1.6.0 → 1.6.1 | 🔴 **critical** [GHSA-9crc-q9x8-hgqq](https://osv.dev/vulnerability/GHSA-9crc-q9x8-hgqq): Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening · fixed in 1.6.1<br><sub>dev dependency: not counted toward the policy \(vulnerability-scope: runtime\)</sub> |
 | `esbuild`<br><sub>web/package-lock.json</sub> | 0.19.0 | ⚠️ runs an install script |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ published 26 hours ago |
 | `left-pad`<br><sub>web/package-lock.json</sub> | 1.3.0 → 2.0.0 | ⚠️ license changed: MIT → WTFPL |
@@ -38,7 +39,7 @@
 
 #### `web/package-lock.json` (npm)
 
-<details open><summary>8 changes: 3 added, 3 upgraded, 1 downgraded, 1 removed</summary>
+<details open><summary>9 changes: 3 added, 4 upgraded, 1 downgraded, 1 removed</summary>
 
 | | Package | Version | License | Notes |
 |---|---|---|---|---|
@@ -49,6 +50,7 @@
 | ➕ | `lodahs` | 1.0.0 |  | typosquat |
 | ⬆️ | `@scope/ui-kit` | 2.4.1 → 2.4.2 | MIT | malicious-code, provenance-lost, new-publisher |
 | ➖ | `minimist` | 1.2.5 |  |  |
+| ⬆️ | `vitest` <sub>dev</sub> | 1.6.0 → 1.6.1 | MIT | 1 new vulnerability \(dev, not counted\) |
 | ⬇️ | `qs` | 6.11.0 → 6.10.0 | BSD-3-Clause | still affected by 1 |
 
 </details>

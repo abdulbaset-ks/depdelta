@@ -1,4 +1,4 @@
-web/package-lock.json (npm): 3 added, 3 upgraded, 1 downgraded, 1 removed
+web/package-lock.json (npm): 3 added, 4 upgraded, 1 downgraded, 1 removed
   + esbuild 0.19.0               MIT
       ! runs an install script
   + express 4.17.1               MIT
@@ -19,6 +19,9 @@ web/package-lock.json (npm): 3 added, 3 upgraded, 1 downgraded, 1 removed
       ! published without the provenance or trusted publishing the previous version had (a sign of a stolen token)
       ! published by new-account; the previous version by GitHub Actions
   - minimist 1.2.5
+  ↑ vitest 1.6.0 → 1.6.1 (dev)   MIT
+      CRITICAL GHSA-9crc-q9x8-hgqq Vitest allows Remote Code Execution when accessing a malicious website while Vitest API server is listening (fixed in 1.6.1)
+      dev dependency: not counted toward the policy (vulnerability-scope: runtime)
   ↓ qs 6.11.0 → 6.10.0           BSD-3-Clause
       still affected by 1 known vulnerability already present before (use --verbose)
       fix: upgrade to 6.10.3, a transitive dependency: npm update qs
@@ -29,10 +32,10 @@ go.mod (Go): 1 upgraded
   ↑ golang.org/x/net v0.17.0 → v0.33.0  BSD-3-Clause
       UNKNOWN GO-2025-0001 (no summary) (no fixed version yet)
 
-Summary: 9 changes in 2 files (3 added, 4 upgraded, 1 downgraded, 1 removed)
-  vulnerabilities: 2 introduced (1 moderate, 1 unknown), 1 resolved
+Summary: 10 changes in 2 files (3 added, 5 upgraded, 1 downgraded, 1 removed)
+  vulnerabilities: 3 introduced (1 critical, 1 moderate, 1 unknown), 1 resolved; 1 in dev dependencies, not counted toward the policy
   1 package with code that looks malicious: do not install before reviewing
   flags: 1 malicious-code, 1 typosquat, 1 provenance-lost, 1 install-script, 1 recent, 1 new-publisher, 1 license-changed, 1 major
 
-FAILED (--fail-on high): 1 problem
+FAILED (--fail-on high --vulnerability-scope runtime): 1 problem
   - go.mod: golang.org/x/net v0.33.0 introduces GO-2025-0001 (unknown)

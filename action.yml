@@ -18,6 +18,10 @@ inputs:
     description: Fail the step on a vulnerability severity (any, low, moderate, high, critical) and/or flags (malicious-code, typosquat, install-script, license-denied, ...), comma-separated. "none" never fails. Overrides fail-on and fail-on-flags in .depdelta.yml; empty uses the file.
     required: false
     default: ""
+  vulnerability-scope:
+    description: Which changes the severity in fail-on counts. "runtime" leaves out vulnerabilities in packages the lockfile marks as dev-only (flags such as malicious-code still fail them); "all" counts every change. Overrides vulnerability-scope in .depdelta.yml; empty uses the file, or "all".
+    required: false
+    default: ""
   min-age:
     description: Flag package versions published more recently than this (for example 7d or 72h; 0 disables).
     required: false
@@ -64,6 +68,7 @@ runs:
         INPUT_BASE: ${{ inputs.base }}
         INPUT_HEAD: ${{ inputs.head }}
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_VULNERABILITY_SCOPE: ${{ inputs.vulnerability-scope }}
         INPUT_MIN_AGE: ${{ inputs.min-age }}
         INPUT_PATHS: ${{ inputs.paths }}
         INPUT_COMMENT: ${{ inputs.comment }}

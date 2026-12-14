@@ -67,7 +67,7 @@ func TestParseEmpty(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"fail-on: high\nfial-on-flags: [typosquat]\n", `c.yml:2: unknown key "fial-on-flags" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)`},
+		{"fail-on: high\nfial-on-flags: [typosquat]\n", `c.yml:2: unknown key "fial-on-flags" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses, vulnerability-scope)`},
 		{"licenses:\n  allow: [MIT]\n  denny: [GPL-3.0-only]\n", `c.yml:3: unknown key "denny" in licenses (known keys: allow, deny)`},
 		{"ignore:\n  - id: X\n    reason: r\n    expiry: 2027-01-01\n", `c.yml:4: unknown key "expiry" in an ignore entry`},
 		{"ignore:\n  - id: GHSA-1\n", "c.yml:2: the ignore entry for GHSA-1 needs a reason"},
@@ -90,11 +90,31 @@ func TestParseErrors(t *testing.T) {
 		{"---\n---\nfail-on: high\n", "c.yml:3: a second YAML document"},
 		{"fail-on: high\n---\nfail-on: none\n", "c.yml:3: a second YAML document"},
 		{"fail-on: high\n---\nfail-on: [\n", "c.yml: line 3:"},
+		{"fail-on: high\nvulnerability-scope: dev\n", `c.yml:2: vulnerability-scope: unknown value "dev" (use all, or runtime`},
+		{"vulnerability-scope: runtime-only\n", `c.yml:1: vulnerability-scope: unknown value "runtime-only"`},
+		{"vulnerability-scope: \"\"\n", `c.yml:1: vulnerability-scope: unknown value ""`},
+		{"vulnerability-scope:\n", "c.yml:1: vulnerability-scope must be a single value"},
+		{"vulnerability-scope: [runtime]\n", "vulnerability-scope must be a single value"},
+		{"vulnerability-scope: runtime\nvulnerability-scope: all\n", `c.yml:2: key "vulnerability-scope" is repeated`},
 	}
 	for _, c := range cases {
 		_, err := Parse("c.yml", []byte(c.in))
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: error %v, want %q", c.in, err, c.want)
+		}
+	}
+}
+
+func TestVulnerabilityScope(t *testing.T) {
+	for in, want := range map[string]string{
+		"fail-on: high\n": "",
+		"fail-on: high\nvulnerability-scope: runtime\n": "runtime",
+		"vulnerability-scope: Runtime\n":                "runtime",
+		"vulnerability-scope: all\n":                    "all",
+	} {
+		c, err := Parse("c.yml", []byte(in))
+		if err != nil || c.VulnerabilityScope != want {
+			t.Errorf("%q: scope %q, %v; want %q", in, c.VulnerabilityScope, err, want)
 		}
 	}
 }

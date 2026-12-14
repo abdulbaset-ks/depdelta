@@ -16,6 +16,34 @@ type Policy struct {
 	VulnGate bool
 	// Flags fail when any change carries them.
 	Flags []Flag
+	// RuntimeOnly leaves vulnerabilities in dev-only changes (Change.Dev)
+	// out of the severity check. Flags still count for them: malware in a
+	// dev dependency runs on developer machines and in CI.
+	RuntimeOnly bool
+}
+
+// Vulnerability scopes, for --vulnerability-scope and the config key.
+const (
+	ScopeAll     = "all"
+	ScopeRuntime = "runtime"
+)
+
+// ParseScope reads a vulnerability scope: "all" (the default, also for an
+// empty value) or "runtime". It returns whether only runtime changes count.
+func ParseScope(s string) (runtimeOnly bool, err error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", ScopeAll:
+		return false, nil
+	case ScopeRuntime:
+		return true, nil
+	}
+	return false, fmt.Errorf("unknown vulnerability scope %q (use all or runtime)", s)
+}
+
+// Counts reports whether the severity check counts the change's
+// vulnerabilities under this policy.
+func (p Policy) Counts(c *Change) bool {
+	return !(p.RuntimeOnly && c.Dev)
 }
 
 // ParsePolicy reads a --fail-on value: a comma-separated list of at most one
@@ -57,7 +85,7 @@ func (r *Result) Violations(p Policy) []string {
 	var out []string
 	for _, f := range r.Files {
 		for _, c := range f.Changes {
-			if p.VulnGate {
+			if p.VulnGate && p.Counts(&c) {
 				for _, v := range c.Introduced {
 					if v.Severity == osv.Unknown || v.Severity >= p.MinSeverity {
 						out = append(out, fmt.Sprintf("%s: %s %s introduces %s (%s)", f.Path, c.Name, strings.Join(v.Versions, ", "), v.ID, v.Severity))

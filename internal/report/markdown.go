@@ -71,7 +71,15 @@ func renderMarkdown(d Data, rowLimit int) string {
 			if s.Resolved > 0 {
 				fmt.Fprintf(b, " and resolves %d", s.Resolved)
 			}
-			b.WriteString(".\n\n")
+			b.WriteString(".")
+			if s.DevIntroduced > 0 {
+				fmt.Fprintf(b, " %s in dev dependencies", pluralVerb(s.DevIntroduced, "is", "are"))
+				if d.RuntimeOnly {
+					b.WriteString(" and not counted toward the policy")
+				}
+				b.WriteString(".")
+			}
+			b.WriteString("\n\n")
 		case s.Flagged > 0:
 			fmt.Fprintf(b, "> [!WARNING]\n> No new known vulnerabilities, but %s worth a look.", plural(s.Flagged, "package"))
 			if s.Resolved > 0 {
@@ -113,7 +121,7 @@ func renderMarkdown(d Data, rowLimit int) string {
 					fmt.Fprintf(b, "| | *…and %d more* | | | |\n", len(f.Changes)-i)
 					break
 				}
-				fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", kindIcon[c.Kind], code(c.Name), esc(versions(c)), esc(c.License), esc(changeNotes(c)))
+				fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", kindIcon[c.Kind], mdPackage(c), esc(versions(c)), esc(c.License), esc(changeNotes(c, d)))
 			}
 			b.WriteString("\n</details>\n\n")
 		}
@@ -150,14 +158,19 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 	var rows []row
 	for _, f := range d.Result.Files {
 		for _, c := range f.Changes {
-			pkg := code(c.Name)
+			pkg := mdPackage(c)
 			if len(d.Result.Files) > 1 {
 				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
 			}
 			for _, v := range c.Introduced {
 				sev := v.Severity.String()
 				finding := fmt.Sprintf("%s **%s** [%s](%s): %s · %s", severityIcon[sev], sev, esc(v.ID), v.URL, esc(vulnTitle(v)), esc(fixedNote(v)))
-				rows = append(rows, row{pkg, esc(versions(c)), finding, 10 + int(v.Severity)})
+				rank := 10 + int(v.Severity)
+				if d.uncounted(c) {
+					finding += "<br><sub>" + esc(uncountedNote) + "</sub>"
+					rank = 1 // below the findings that count, above plain warnings
+				}
+				rows = append(rows, row{pkg, esc(versions(c)), finding, rank})
 			}
 			for _, fl := range otherFlags(c) {
 				if fl == analyze.FlagMajor {
@@ -241,7 +254,7 @@ func writeFixes(b *strings.Builder, d Data, rowLimit int) {
 			if r == nil || r.Version == "" {
 				continue
 			}
-			pkg := code(c.Name)
+			pkg := mdPackage(c)
 			if len(d.Result.Files) > 1 {
 				pkg += "<br><sub>" + esc(f.Path) + "</sub>"
 			}
@@ -296,10 +309,23 @@ func writeFixes(b *strings.Builder, d Data, rowLimit int) {
 	}
 }
 
-func changeNotes(c analyze.Change) string {
+// mdPackage renders a package name for a table cell, marking dev-only
+// changes.
+func mdPackage(c analyze.Change) string {
+	if c.Dev {
+		return code(c.Name) + " <sub>dev</sub>"
+	}
+	return code(c.Name)
+}
+
+func changeNotes(c analyze.Change, d Data) string {
 	var notes []string
 	if n := len(c.Introduced); n > 0 {
-		notes = append(notes, plural(n, "new vulnerability"))
+		note := plural(n, "new vulnerability")
+		if d.uncounted(c) {
+			note += " (dev, not counted)"
+		}
+		notes = append(notes, note)
 	}
 	if c.HasFlag(analyze.FlagMajor) {
 		notes = append(notes, "major bump")

@@ -32,8 +32,11 @@ type Config struct {
 	FailOn string
 	// FailOnFlags are flag names that fail the run.
 	FailOnFlags []string
-	Licenses    analyze.LicensePolicy
-	Ignore      []Ignore
+	// VulnerabilityScope is "all", "runtime", or "" when not set. With
+	// "runtime", vulnerabilities in dev-only changes do not fail the run.
+	VulnerabilityScope string
+	Licenses           analyze.LicensePolicy
+	Ignore             []Ignore
 }
 
 // Ignore is one entry of the ignore list.
@@ -126,6 +129,17 @@ func Parse(name string, data []byte) (*Config, error) {
 				}
 				c.FailOnFlags = append(c.FailOnFlags, strings.ToLower(f))
 			}
+			return nil
+		},
+		"vulnerability-scope": func(n *yaml.Node) error {
+			s, err := p.str(n, "vulnerability-scope")
+			if err != nil {
+				return err
+			}
+			if _, err := analyze.ParseScope(s); err != nil || s == "" {
+				return p.errorf(n, "vulnerability-scope: unknown value %q (use all, or runtime to leave vulnerabilities in dev dependencies out of fail-on)", s)
+			}
+			c.VulnerabilityScope = strings.ToLower(s)
 			return nil
 		},
 		"licenses": func(n *yaml.Node) error {
