@@ -41,6 +41,29 @@ All notable changes to this project are documented here. This project follows
 - Composer plugins (`"type": "composer-plugin"`), which run code during
   `composer install`, get the `install-script` flag when added or when a
   package becomes one.
+- An upgrade that adds a dependency that nothing in the package imports or
+  mentions is suspicious, and malicious when the release changes no code
+  besides the manifest or the dependency's name imitates a popular package
+  (the technique of the 2026 axios and arrayref hijacks). Reports name the
+  dependency. Type packages, plugins, presets, peer dependencies and
+  well-known packages are left out; Python and code that loads modules by
+  computed name never go beyond suspicious.
+- `binding.gyp` is treated as install-time code: npm builds it with node-gyp
+  even when the package has no install script. Command expansions (`<!(...)`)
+  that run a script, a shell or a network command are install hooks, and the
+  scripts they run are inspected as install-time code. On an upgrade, a new
+  `binding.gyp` or a new such command is suspicious; lookups like
+  `node -p "require('node-addon-api').include"` are not.
+- Code that writes VS Code tasks or settings, Claude Code settings or hooks
+  (`.claude/`), Cursor rules or GitHub Actions workflows into a project is
+  reported as persistence, as the 2026 npm worms did. Mentions without a write
+  are not.
+- crates.io `[build-dependencies]` and per-target dependencies count as
+  dependencies.
+- If the code inspector fails on a package, that package is left
+  uninspected and the report says so; the run goes on.
+- The evaluation harness can list every verdict (`DEPDELTA_EVAL_LIST=1`), to
+  compare two versions of the rules.
 
 ## 0.3.0 - 2026-12-14
 

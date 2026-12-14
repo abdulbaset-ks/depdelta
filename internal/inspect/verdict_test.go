@@ -95,13 +95,15 @@ func TestCompareUnchangedBehaviorIsQuiet(t *testing.T) {
 }
 
 func TestCompareAddedDependency(t *testing.T) {
-	old := Scan(files("package.json", `{"name":"x","version":"1.4.0","dependencies":{"railway":"^3"}}`, "index.js", "module.exports = 1;\n"))
-	patch := Scan(files("package.json", `{"name":"x","version":"1.4.1","dependencies":{"railway":"^3","easy-day-js":"^1"}}`, "index.js", "module.exports = 1;\n"))
+	// The new dependency is used, so only the patch-release rule applies.
+	old := Scan(files("package.json", `{"name":"x","version":"1.4.0","dependencies":{"railway":"^3"}}`, "index.js", "module.exports = require('railway');\n"))
+	code := "module.exports = [require('railway'), require('easy-day-js')];\n"
+	patch := Scan(files("package.json", `{"name":"x","version":"1.4.1","dependencies":{"railway":"^3","easy-day-js":"^1"}}`, "index.js", code))
 	v := Compare(old, patch)
-	if v.Level != Suspicious || len(v.Reasons) != 1 || !strings.Contains(v.Reasons[0], "easy-day-js") {
+	if v.Level != Suspicious || len(v.Reasons) != 1 || !strings.Contains(v.Reasons[0], "a patch release adds new dependencies: easy-day-js") {
 		t.Fatalf("patch: level %v, reasons %v", v.Level, v.Reasons)
 	}
-	minor := Scan(files("package.json", `{"name":"x","version":"1.5.0","dependencies":{"railway":"^3","easy-day-js":"^1"}}`, "index.js", "module.exports = 1;\n"))
+	minor := Scan(files("package.json", `{"name":"x","version":"1.5.0","dependencies":{"railway":"^3","easy-day-js":"^1"}}`, "index.js", code))
 	if v := Compare(old, minor); v.Level != Clean {
 		t.Fatalf("minor release: level %v, reasons %v", v.Level, v.Reasons)
 	}
