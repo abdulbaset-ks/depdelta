@@ -271,6 +271,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		res.Notes = append(res.Notes, notes...)
 	}
 
+	verdictFailed := 0
 	for _, w := range all {
 		c := w.change
 		out := Change{Name: c.Name, Kind: c.Kind, From: c.From, To: c.To, Dev: devOnly(c.New)}
@@ -294,10 +295,19 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			}
 		}
 		if inspected != nil {
-			applyInspection(&out, w, inspected)
+			if !applyInspection(&out, w, inspected) {
+				verdictFailed++
+			}
 		}
 		enrich(&out, w, meta, opts.MinAge, now())
 		res.Files[w.file].Changes = append(res.Files[w.file].Changes, out)
+	}
+	if verdictFailed > 0 {
+		what := fmt.Sprintf("%d changes, which have", verdictFailed)
+		if verdictFailed == 1 {
+			what = "1 change, which has"
+		}
+		res.Notes = append(res.Notes, "the code inspector failed to judge "+what+" no inspection verdict; please report this")
 	}
 	return res, nil
 }

@@ -28,6 +28,13 @@ type scanned struct {
 	err        error
 }
 
+// inspectHook lets tests make a step of the inspection fail.
+var inspectHook func(step string)
+
+// errInspectorFailed marks a package version the inspector could not
+// handle. depdelta reports it and carries on without that inspection.
+var errInspectorFailed = errors.New("the code inspector failed")
+
 func pkgKey(p lockfile.Package) string {
 	return string(p.Ecosystem) + "\x00" + p.Name + "@" + p.Version
 }
@@ -119,11 +126,18 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 	if candidates > covered {
 		notes = append(notes, fmt.Sprintf("code inspection covered %d of %d changed packages (limit %d)", covered, candidates, limit))
 	}
-	failed := 0
+	failed, crashed := 0, 0
 	for _, s := range out {
-		if s.err != nil && !errors.Is(s.err, context.Canceled) {
+		switch {
+		case s.err == nil || errors.Is(s.err, context.Canceled):
+		case errors.Is(s.err, errInspectorFailed):
+			crashed++
+		default:
 			failed++
 		}
+	}
+	if crashed > 0 {
+		notes = append(notes, fmt.Sprintf("the code inspector failed on %d package versions, which were not inspected; please report this", crashed))
 	}
 	if failed > 0 {
 		notes = append(notes, fmt.Sprintf("%d package versions could not be downloaded for code inspection", failed))
@@ -131,7 +145,12 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 	return out, notes
 }
 
-func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) *scanned {
+func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *scanned) {
+	defer func() {
+		if r := recover(); r != nil {
+			s = &scanned{err: fmt.Errorf("%w: %v", errInspectorFailed, r)}
+		}
+	}()
 	a, err := reg.Fetch(ctx, p)
 	if err != nil {
 		return &scanned{err: err}
@@ -145,18 +164,29 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) *sca
 	if err != nil && !errors.Is(err, inspect.ErrTooLarge) {
 		return &scanned{err: err}
 	}
+	if inspectHook != nil {
+		inspectHook("scan")
+	}
 	return &scanned{findings: inspect.Scan(files), publisher: a.Publisher, provenance: a.Provenance}
 }
 
-// applyInspection records the verdict and publishing changes on out.
-func applyInspection(out *Change, w work, inspected map[string]*scanned) {
-	p, ok := newestNew(w)
-	if !ok {
-		return
+// applyInspection records the verdict and publishing changes on out. It
+// reports false if the inspector failed, leaving out unchanged.
+func applyInspection(out *Change, w work, inspected map[string]*scanned) (ok bool) {
+	saved := *out
+	defer func() {
+		if r := recover(); r != nil {
+			*out = saved
+			ok = false
+		}
+	}()
+	p, found := newestNew(w)
+	if !found {
+		return true
 	}
 	ns := inspected[pkgKey(p)]
 	if ns == nil || ns.err != nil {
-		return
+		return true
 	}
 	var prev *scanned
 	if old, ok := registryOld(w); ok {
@@ -165,6 +195,9 @@ func applyInspection(out *Change, w work, inspected map[string]*scanned) {
 		}
 	}
 	var v inspect.Verdict
+	if inspectHook != nil {
+		inspectHook("verdict")
+	}
 	if prev != nil {
 		v = inspect.Compare(prev.findings, ns.findings)
 	} else {
@@ -186,6 +219,7 @@ func applyInspection(out *Change, w work, inspected map[string]*scanned) {
 	if out.PreviousPublisher == out.Publisher {
 		out.PreviousPublisher = ""
 	}
+	return true
 }
 
 // evidence picks the most telling findings: install-time code first, then
