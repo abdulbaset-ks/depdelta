@@ -3,7 +3,7 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.0 - 2026-12-14
 
 - Dev dependencies: changes whose new versions are needed only for
   development are tagged `(dev)` in text and Markdown reports, `"dev": true`

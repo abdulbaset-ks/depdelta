@@ -290,7 +290,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: abdulbaset-ks/depdelta@v0.3.0
+      - uses: abdulbaset-ks/depdelta@v0.4.0
         with:
           fail-on: high,malicious-code
 ```
@@ -330,7 +330,7 @@ permissions:
 steps:
   - uses: actions/checkout@v7
   - id: depdelta
-    uses: abdulbaset-ks/depdelta@v0.3.0
+    uses: abdulbaset-ks/depdelta@v0.4.0
     with:
       fail-on: high,malicious-code
       sarif: "true"
