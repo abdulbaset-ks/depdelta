@@ -96,7 +96,7 @@ and real legitimate packages downloaded from npm and PyPI.
 |---|---|---|---|---|
 | Malicious npm packages (new) | 378 | 84% | 55% | 84% / 55% |
 | Hijacked npm releases, as a new package | 299 | 86% | 64% | 83% / 64% |
-| Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 76% | 94% / 63% |
+| Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 75% | 94% / 63% |
 | Malicious PyPI packages (new) | 398 | 87% | 71% | 87% / 71% |
 | Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 88% / 38%, 81% / 38% |
 | Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
