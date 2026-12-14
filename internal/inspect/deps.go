@@ -130,17 +130,20 @@ func exempt(eco lockfile.Ecosystem, dep string, peers map[string]bool) bool {
 
 // npmSearched are the files whose quoted strings name the modules a
 // package loads: code, type declarations, styles that import packages, and
-// configuration files shipped with the package.
+// configuration files shipped with the package, and GYP files, whose
+// commands load node-gyp helpers ("<!(node -p \"require('nan')\")").
 var npmSearched = map[string]bool{
 	".js": true, ".cjs": true, ".mjs": true, ".jsx": true, ".ts": true, ".tsx": true, ".mts": true, ".cts": true,
 	".vue": true, ".svelte": true, ".astro": true, ".coffee": true, ".html": true,
 	".css": true, ".scss": true, ".sass": true, ".less": true, ".styl": true,
 	".json": true, ".json5": true, ".yml": true, ".yaml": true, ".sh": true,
+	".gyp": true, ".gypi": true,
 }
 
 // dynamicRequire finds require() or import() of a computed name, which no
-// search can resolve.
-var dynamicRequire = regexp.MustCompile(`(?:^|[^\w$.])(?:require|import)\(\s*[A-Za-z_$][\w$.]*\s*[),]`)
+// search can resolve: a variable, a template literal with a placeholder,
+// or a string joined with "+".
+var dynamicRequire = regexp.MustCompile(`(?:^|[^\w$.])(?:require|import)\(\s*(?:[A-Za-z_$][\w$.]*\s*[),]|` + "`[^`]*\\$\\{" + `|'[^'\n]*'\s*\+|"[^"\n]*"\s*\+)`)
 
 // npmUsage collects every module name a package's files mention in a
 // quoted string: require('x'), require("x/sub"), import ... from 'x',
@@ -170,15 +173,21 @@ func npmUsage(files []File) usage {
 				u.dynamic = f.Path
 			}
 		}
-		quotedStrings(f.Data, func(s string) { u.names[moduleOf(s)] = true })
+		data := f.Data
+		if isGypFile(f.Path) {
+			data = []byte(gypUnescape(string(data))) // require(\'x\') in a GYP string
+		}
+		quotedStrings(data, func(s string) { u.names[moduleOf(s)] = true })
 	}
 	return u
 }
 
 // manifestNames adds the names package.json mentions outside its
 // dependency lists: install scripts that run a dependency's command
-// ("install": "prebuild-install || node-gyp rebuild"), and tool settings
-// such as "prettier": "@org/prettier-config".
+// ("install": "prebuild-install || node-gyp rebuild"), entry points, and
+// tool settings such as "prettier": "@org/prettier-config". Free-text and
+// descriptive fields (description, keywords, author, ...) cannot load a
+// dependency, so naming one there does not count.
 func (u *usage) manifestNames(data []byte) {
 	var m map[string]any
 	if json.Unmarshal(data, &m) != nil {
@@ -195,12 +204,24 @@ func (u *usage) manifestNames(data []byte) {
 			"bundledDependencies", "peerDependenciesMeta", "dependenciesMeta", "overrides", "resolutions", "pnpm":
 			continue
 		}
+		if manifestText[key] || strings.HasPrefix(key, "_") {
+			continue // metadata; "_id", "_from" and the like are written by npm
+		}
 		walkStrings(v, func(s string) {
 			for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>='\"`", r) }) {
 				u.names[moduleOf(w)] = true
 			}
 		})
 	}
+}
+
+// manifestText are package.json fields that describe the package and
+// never load anything.
+var manifestText = map[string]bool{
+	"name": true, "version": true, "description": true, "keywords": true, "author": true, "contributors": true,
+	"maintainers": true, "homepage": true, "repository": true, "bugs": true, "license": true, "licenses": true,
+	"funding": true, "readme": true, "readmeFilename": true, "engines": true, "os": true, "cpu": true,
+	"private": true, "files": true, "directories": true, "man": true, "publishConfig": true, "gitHead": true,
 }
 
 func walkStrings(v any, fn func(string)) {
@@ -340,7 +361,7 @@ func rustUsage(files []File) usage {
 func (s *scanner) codeDigest(files []File, version string) {
 	var code []File
 	for _, f := range files {
-		if langOf(f.Path) != langNone || f.Path == "binding.gyp" {
+		if langOf(f.Path) != langNone || isGypFile(f.Path) {
 			code = append(code, f)
 		}
 	}
@@ -367,7 +388,8 @@ func (s *scanner) codeDigest(files []File, version string) {
 // release changes no code at all (the manifest gained a dependency and
 // nothing else did) or when the dependency's name imitates a popular
 // package, unless the package loads modules by computed names, which no
-// search can resolve. Python import names often differ from distribution
+// search can resolve (lightningcss-style packages add platform binaries
+// that way without changing code). Python import names often differ from distribution
 // names, so a Python miss never goes beyond suspicious.
 func unusedDependencies(old, new []Finding) signal {
 	had := map[string]bool{}
@@ -412,7 +434,7 @@ func unusedDependencies(old, new []Finding) signal {
 		case eco == lockfile.PyPI:
 			note = x.Snippet + ": added in this release; no Python file imports it under a likely name"
 			plain = append(plain, x.Snippet)
-		case sameCode:
+		case sameCode && dynamic == "":
 			level = Malicious
 			note += "; no code file changed"
 			unchanged = append(unchanged, x.Snippet)
@@ -422,7 +444,7 @@ func unusedDependencies(old, new []Finding) signal {
 			lookalike = append(lookalike, x.Snippet+" (imitates "+match.Target+")")
 		default:
 			if dynamic != "" {
-				note += "; " + dynamic + " loads modules by computed name, which cannot be checked"
+				note = x.Snippet + ": added in this release; not named in the code, but " + dynamic + " loads modules by computed name"
 			}
 			plain = append(plain, x.Snippet)
 		}

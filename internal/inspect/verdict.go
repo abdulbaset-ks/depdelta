@@ -219,7 +219,12 @@ var verdictRules = []rule{
 	{Suspicious, "decodes and runs a string at runtime", func(f facts) bool { return f.has(RuleDecodeExec) }},
 	{Suspicious, "arranges to run again later (cron, startup items, SSH keys, editor, AI agent or CI settings)", func(f facts) bool { return f.has(RulePersistence) }},
 	{Suspicious, "runs a shell or network command from binding.gyp at install time", func(f facts) bool {
-		return f.byWhole["binding.gyp"][RuleExec] || f.byWhole["binding.gyp"][RuleNetwork] || f.byWhole["binding.gyp"][RuleDownloadExec]
+		for file, rules := range f.byWhole {
+			if isGypFile(file) && (rules[RuleExec] || rules[RuleNetwork] || rules[RuleDownloadExec]) {
+				return true
+			}
+		}
+		return false
 	}},
 	{Suspicious, "contacts a service commonly used to receive stolen data", func(f facts) bool { return f.has(RuleExfil) }},
 	{Suspicious, "reads credential files and has network access", func(f facts) bool {

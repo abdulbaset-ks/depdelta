@@ -53,7 +53,7 @@ const (
 // Facts and behaviors for comparing releases: dependencies nothing uses,
 // whether the code changed at all, and what binding.gyp runs.
 const (
-	RuleGypCommand  Rule = "gyp-command"       // a command expansion in binding.gyp, run by node-gyp at install (Snippet is the command)
+	RuleGypCommand  Rule = "gyp-command"       // a command expansion in binding.gyp or a GYP file it loads, run by node-gyp at install (Snippet is the command)
 	RuleUnusedDep   Rule = "unused-dependency" // a declared dependency nothing in the package uses (Snippet is its name)
 	RuleDynamicLoad Rule = "dynamic-load"      // loads modules by a computed name (File is the first such file)
 	RuleCodeDigest  Rule = "code-digest"       // a digest of the code files (Snippet), to see whether a release changed code

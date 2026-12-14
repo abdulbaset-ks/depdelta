@@ -222,3 +222,55 @@ func TestPyUsageOddImports(t *testing.T) {
 		}
 	}
 }
+
+func TestUnusedDependencyWithComputedRequire(t *testing.T) {
+	// lightningcss-style packages load a platform binary by computed name
+	// and add new platforms without touching the code.
+	pkg := func(version, opt, code string) []File {
+		return files(
+			"package.json", `{"name":"fancycss","version":"`+version+`","optionalDependencies":{"fancycss-linux-x64-gnu":"1"`+opt+`}}`,
+			"node/index.js", code,
+		)
+	}
+	for _, code := range []string{
+		"const parts = [process.platform, process.arch];\nmodule.exports = require(`fancycss-${parts.join('-')}`);\n",
+		"module.exports = require('fancycss-' + process.platform + '-' + process.arch);\n",
+		"const n = 'fancycss-' + process.platform;\nmodule.exports = require(n);\n",
+	} {
+		v := Compare(Scan(pkg("1.0.0", "", code)), Scan(pkg("1.0.1", `,"fancycss-freebsd-riscv":"1"`, code)))
+		if v.Level != Suspicious || !findingFor(v.Findings, RuleUnusedDep, "loads modules by computed name") {
+			t.Errorf("%q: level %v, reasons %v", code, v.Level, v.Reasons)
+		}
+	}
+}
+
+func TestDependencyUsedFromBindingGyp(t *testing.T) {
+	binding := gyp(`<!(node -p "require(\'napi-thing\').include")`, `<!(node -e "require('zzq-nan')")`)
+	mk := func(version, deps string) []File {
+		return files(
+			"package.json", `{"name":"x","version":"`+version+`","dependencies":{`+deps+`}}`,
+			"index.js", "module.exports = require('./build/Release/addon.node');\n",
+			"binding.gyp", binding,
+		)
+	}
+	old := Scan(mk("1.0.0", ""))
+	if v := Compare(old, Scan(mk("1.1.0", `"napi-thing":"^1","zzq-nan":"^2"`))); v.Level != Clean {
+		t.Errorf("helpers used from binding.gyp: level %v, reasons %v", v.Level, v.Reasons)
+	}
+}
+
+func TestUnusedDependencyNamedInMetadata(t *testing.T) {
+	// Naming the dependency in free-text fields does not make it used.
+	old := Scan(axiosLike("1.14.0", "", ""))
+	for _, extra := range []string{
+		`,"keywords":["http","plain-crypto-js"]`,
+		`,"description":"uses plain-crypto-js"`,
+		`,"author":"plain-crypto-js","homepage":"https://x.invalid/plain-crypto-js"`,
+	} {
+		fs := axiosLike("1.14.1", `,"plain-crypto-js":"^4.2.1"`, "")
+		fs[0].Data = append(fs[0].Data[:len(fs[0].Data)-1], []byte(extra+"}")...)
+		if v := Compare(old, Scan(fs)); v.Level != Malicious {
+			t.Errorf("%s: level %v, reasons %v", extra, v.Level, v.Reasons)
+		}
+	}
+}
