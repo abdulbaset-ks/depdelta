@@ -46,14 +46,21 @@ All notable changes to this project are documented here. This project follows
   besides the manifest or the dependency's name imitates a popular package
   (the technique of the 2026 axios and arrayref hijacks). Reports name the
   dependency. Type packages, plugins, presets, peer dependencies and
-  well-known packages are left out; Python and code that loads modules by
-  computed name never go beyond suspicious.
+  well-known packages are left out. Naming the dependency in a descriptive
+  `package.json` field (description, keywords, author, homepage and the
+  like) does not count as a use. Python, and packages that load modules by
+  computed name (`require(name)`, ``require(`x-${platform}`)``,
+  `require('x-' + platform)`), never go beyond suspicious.
 - `binding.gyp` is treated as install-time code: npm builds it with node-gyp
-  even when the package has no install script. Command expansions (`<!(...)`)
-  that run a script, a shell or a network command are install hooks, and the
-  scripts they run are inspected as install-time code. On an upgrade, a new
-  `binding.gyp` or a new such command is suspicious; lookups like
-  `node -p "require('node-addon-api').include"` are not.
+  even when the package has no install script. Command expansions (`<!(...)`,
+  `<!@(...)`, and named forms such as `<!pymod_do_main(...)`) in it and in
+  the package's other `.gyp` and `.gypi` files that run a script, a shell or
+  a network command are install hooks, and the scripts they run are
+  inspected as install-time code. On an upgrade, a new `binding.gyp` or a
+  new such command is suspicious; lookups like
+  `node -p "require('node-addon-api').include"` or
+  `pkg-config --cflags-only-I x | sed s/-I//g` are not. Dependencies used
+  only from GYP files count as used.
 - Code that writes VS Code tasks or settings, Claude Code settings or hooks
   (`.claude/`), Cursor rules or GitHub Actions workflows into a project is
   reported as persistence, as the 2026 npm worms did. Mentions without a write

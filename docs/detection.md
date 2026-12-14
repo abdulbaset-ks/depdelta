@@ -25,11 +25,15 @@ and how that was measured.
    `postinstall` scripts and the files they load, `setup.py`, `build.rs`,
    `.pth` files, and `binding.gyp`. npm builds a package that has a
    `binding.gyp` at its root with node-gyp, even without an install script,
-   and the file's command expansions (`<!(cmd)`, `<!@(cmd)`) run commands
-   while it does. An expansion that runs a script of the package, a shell or
-   a network command counts as an install hook, and the script it runs as
-   install-time code. Lookups that native modules use every day, such as
-   `node -p "require('node-addon-api').include"` or `pkg-config`, do not.
+   and the command expansions (`<!(cmd)`, `<!@(cmd)`, also with a name
+   before the parenthesis, such as `<!pymod_do_main(module)`, which runs a
+   Python module of the package) in it and in the package's other `.gyp` and
+   `.gypi` files run while it does. An expansion that runs a script of the
+   package, a shell or a network command counts as an install hook, and the
+   script it runs as install-time code. Lookups that native modules use
+   every day, such as `node -p "require('node-addon-api').include"`,
+   `pkg-config`, or `pkg-config` piped through `sed`, `tr` or similar text
+   tools, do not.
 5. A verdict combines the behaviors. One behavior alone is rarely telling:
    many real packages use the network or read environment variables. The
    alarm comes from combinations in one place, such as an install script that
@@ -44,7 +48,9 @@ and how that was measured.
      dependency, the package's own files are searched for it: any quoted
      mention in npm code, styles or config (`require('x')`,
      `import ... from 'x'`, `import('x')`, `require.resolve('x')`, plugin
-     lists) or in `package.json` outside the dependency lists; the crate name
+     lists, `.gyp` files) or in `package.json` outside the dependency lists
+     and descriptive fields such as description, keywords and author; the
+     crate name
      with `-` as `_` in Rust paths, `use` and `extern crate`; likely import
      names in Python (`PyYAML` as `yaml`, `python-dateutil` as `dateutil`).
      A new dependency that nothing mentions is how the 2026 axios hijack
@@ -57,8 +63,11 @@ and how that was measured.
      name from user settings) and dependencies that are also peer
      dependencies are left out. Python import names often differ from
      package names (`beautifulsoup4` is `bs4`), so a Python miss stays
-     suspicious; so does an npm lookalike when the package loads modules by
-     computed name (`require(name)`), which no search can resolve.
+     suspicious; so does an npm dependency when the package loads modules by
+     computed name (`require(name)`, ``require(`x-${platform}`)``,
+     `require('x-' + platform)`), which no search can resolve, even in a
+     release that changes no code: packages such as lightningcss add a
+     platform binary that way.
    - **binding.gyp.** A `binding.gyp` that appears in a package that had none,
      or a new expansion that runs a script, shell or network command, is
      suspicious.
