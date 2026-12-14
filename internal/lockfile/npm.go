@@ -26,6 +26,11 @@ type npmPkg struct {
 	License          json.RawMessage `json:"license"`
 	Link             bool            `json:"link"`
 	HasInstallScript bool            `json:"hasInstallScript"`
+	// Dev is true when only the project's devDependencies need the
+	// package. npm also writes "devOptional" for a package that the dev
+	// tree needs and an optional runtime dependency needs too; that one is
+	// installed without dev dependencies as well, so it is not dev-only.
+	Dev bool `json:"dev"`
 	// Only the names of dependencies matter, to tell direct from transitive.
 	Dependencies         map[string]json.RawMessage `json:"dependencies"`
 	DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
@@ -35,6 +40,7 @@ type npmPkg struct {
 
 type npmDepV1 struct {
 	Version      string              `json:"version"`
+	Dev          bool                `json:"dev"`
 	Dependencies map[string]npmDepV1 `json:"dependencies"`
 }
 
@@ -71,6 +77,7 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 				License:       npmLicense(p.License),
 				InstallScript: p.HasInstallScript,
 				Transitive:    direct != nil && !(topLevel && direct[installName]),
+				Dev:           p.Dev,
 			})
 		}
 	} else {
@@ -85,7 +92,7 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 					}
 				}
 				if looksLikeVersion(v) {
-					pkgs = append(pkgs, Package{Name: n, Version: v})
+					pkgs = append(pkgs, Package{Name: n, Version: v, Dev: d.Dev})
 				} else {
 					skipped++
 				}
@@ -308,16 +315,29 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 // ---- pnpm-lock.yaml (lockfile v5, v6 and v9) ----
 
 type pnpmLock struct {
-	Packages map[string]struct {
-		Name    string `yaml:"name"`
-		Version string `yaml:"version"`
-	} `yaml:"packages"`
+	Packages map[string]pnpmEntry `yaml:"packages"`
+	// Snapshots (v9) hold each installed package's own dependencies, the
+	// graph that tells which packages only development needs.
+	Snapshots map[string]pnpmSnapshot `yaml:"snapshots"`
 	// Importers (v6+ workspaces, v9) or the top-level sections (v5 and v6
 	// single projects) list the project's direct dependencies.
 	Importers            map[string]map[string]yaml.Node `yaml:"importers"`
 	Dependencies         map[string]yaml.Node            `yaml:"dependencies"`
 	DevDependencies      map[string]yaml.Node            `yaml:"devDependencies"`
 	OptionalDependencies map[string]yaml.Node            `yaml:"optionalDependencies"`
+}
+
+type pnpmEntry struct {
+	Name    string `yaml:"name"`
+	Version string `yaml:"version"`
+	// Dev (v5, v6) is true when only devDependencies need the package,
+	// false when only the rest does, and absent when both do.
+	Dev *bool `yaml:"dev"`
+}
+
+type pnpmSnapshot struct {
+	Dependencies         map[string]string `yaml:"dependencies"`
+	OptionalDependencies map[string]string `yaml:"optionalDependencies"`
 }
 
 var pnpmDepSections = []string{"dependencies", "devDependencies", "optionalDependencies"}
@@ -388,15 +408,151 @@ func pnpmDirectKey(name string, node yaml.Node) string {
 	return name + "@" + ver
 }
 
+// pnpmPackage reads the name and version of a package entry; ok is false
+// when it is not installed from the registry.
+func pnpmPackage(key string, e pnpmEntry) (name, version string, ok bool) {
+	name, version = parsePnpmKey(key)
+	if e.Name != "" && e.Version != "" {
+		name, version = e.Name, e.Version
+	}
+	return name, version, name != "" && looksLikeVersion(version)
+}
+
+// pnpmID is "name@version" for a package entry, or "" when it is not
+// installed from the registry.
+func pnpmID(key string, e pnpmEntry) string {
+	if name, version, ok := pnpmPackage(key, e); ok {
+		return name + "@" + version
+	}
+	return ""
+}
+
+// scopes sorts one pnpm document's packages into those only development
+// needs (dev) and those something else needs (runtime), by "name@version".
+// A package in neither is not reachable from the project (pnpm itself, in
+// the document that locks it).
+func (l *pnpmLock) scopes() (dev, runtime map[string]bool) {
+	dev, runtime = map[string]bool{}, map[string]bool{}
+	if l.Snapshots == nil {
+		// v5 and v6 record it on each package.
+		for k, e := range l.Packages {
+			if id := pnpmID(k, e); id != "" {
+				if e.Dev != nil && *e.Dev {
+					dev[id] = true
+				} else {
+					runtime[id] = true
+				}
+			}
+		}
+		return dev, runtime
+	}
+	// v9: walk the snapshots from each importer's dependencies.
+	var runtimeRoots, devRoots [][2]string
+	for _, imp := range l.Importers {
+		for _, section := range pnpmDepSections {
+			node, ok := imp[section]
+			if !ok {
+				continue
+			}
+			var deps map[string]yaml.Node
+			if node.Decode(&deps) != nil {
+				continue
+			}
+			for name, n := range deps {
+				ver := n.Value
+				if n.Kind == yaml.MappingNode {
+					var e struct {
+						Version string `yaml:"version"`
+					}
+					_ = n.Decode(&e)
+					ver = e.Version
+				}
+				if section == "devDependencies" {
+					devRoots = append(devRoots, [2]string{name, ver})
+				} else {
+					runtimeRoots = append(runtimeRoots, [2]string{name, ver})
+				}
+			}
+		}
+	}
+	reachRuntime, ok := l.reach(runtimeRoots)
+	if !ok {
+		// A runtime dependency the walk cannot follow could lead anywhere,
+		// so nothing can be called dev-only.
+		for k, e := range l.Packages {
+			if id := pnpmID(k, e); id != "" {
+				runtime[id] = true
+			}
+		}
+		return dev, runtime
+	}
+	reachDev, _ := l.reach(devRoots)
+	for key := range reachRuntime {
+		if n, v := parsePnpmKey(key); n != "" && v != "" {
+			runtime[n+"@"+v] = true
+		}
+	}
+	for key := range reachDev {
+		if n, v := parsePnpmKey(key); n != "" && v != "" {
+			dev[n+"@"+v] = true
+		}
+	}
+	return dev, runtime
+}
+
+// reach returns the snapshot keys reachable from roots (name, version
+// pairs as importers and snapshots write them). ok is false when a
+// reference has no snapshot to follow.
+func (l *pnpmLock) reach(roots [][2]string) (seen map[string]bool, ok bool) {
+	seen = map[string]bool{}
+	ok = true
+	queue := roots
+	for len(queue) > 0 {
+		name, ver := queue[0][0], queue[0][1]
+		queue = queue[1:]
+		key, follow := pnpmSnapshotKey(name, ver)
+		if !follow || seen[key] {
+			continue
+		}
+		snap, found := l.Snapshots[key]
+		if !found {
+			ok = false
+			continue
+		}
+		seen[key] = true
+		for _, deps := range []map[string]string{snap.Dependencies, snap.OptionalDependencies} {
+			for n, v := range deps {
+				queue = append(queue, [2]string{n, v})
+			}
+		}
+	}
+	return seen, ok
+}
+
+// pnpmSnapshotKey turns a v9 dependency reference into its snapshot key:
+// "1.0.0(peer@2.0.0)" under name foo is "foo@1.0.0(peer@2.0.0)", and an
+// alias "bar@1.0.0" is itself the key. A workspace link has no snapshot;
+// follow is false for it, since the linked importer is a root of its own.
+func pnpmSnapshotKey(name, ver string) (key string, follow bool) {
+	if ver == "" || strings.HasPrefix(ver, "link:") {
+		return "", false
+	}
+	plain := ver
+	if i := strings.Index(plain, "("); i >= 0 {
+		plain = plain[:i]
+	}
+	if !strings.Contains(plain, ":") && strings.LastIndex(plain, "@") > 0 {
+		return ver, true // alias
+	}
+	return name + "@" + ver, true
+}
+
 func parsePnpm(data []byte) ([]Package, []string, error) {
 	// pnpm 11+ writes two YAML documents: one locking pnpm itself, then the
 	// project's lockfile. Read them all.
-	type entry = struct {
-		Name    string `yaml:"name"`
-		Version string `yaml:"version"`
-	}
-	all := map[string]entry{}
+	all := map[string]pnpmEntry{}
 	var direct map[string]bool
+	dev, runtime := map[string]bool{}, map[string]bool{}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var lock pnpmLock
@@ -411,6 +567,13 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 			all[k] = e
 		}
 		direct = lock.addDirect(direct)
+		d, r := lock.scopes()
+		for id := range d {
+			dev[id] = true
+		}
+		for id := range r {
+			runtime[id] = true
+		}
 	}
 	keys := make([]string, 0, len(all))
 	for k := range all {
@@ -420,16 +583,13 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	skipped := 0
 	for _, k := range keys {
-		e := all[k]
-		name, version := parsePnpmKey(k)
-		if e.Name != "" && e.Version != "" {
-			name, version = e.Name, e.Version
-		}
-		if name == "" || !looksLikeVersion(version) {
+		name, version, ok := pnpmPackage(k, all[k])
+		if !ok {
 			skipped++
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: name, Version: version})
+		id := name + "@" + version
+		pkgs = append(pkgs, Package{Name: name, Version: version, Dev: dev[id] && !runtime[id]})
 	}
 	markTransitive(pkgs, direct)
 	var warnings []string

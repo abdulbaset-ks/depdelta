@@ -1,0 +1,23 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "app",
+      "dependencies": {
+        "express": "^4.21.2",
+      },
+      "devDependencies": {
+        "typescript": "^5.6.0",
+        "debug": "^2.6.9",
+        "vitest": "^1.0.0",
+      },
+    },
+  },
+  "packages": {
+    "express": ["express@4.21.2", "", { "dependencies": { "debug": "2.6.9" } }, "sha512-x"],
+    "debug": ["debug@2.6.9", "", {}, "sha512-x"],
+    "typescript": ["typescript@5.6.3", "", { "bin": { "tsc": "bin/tsc" } }, "sha512-x"],
+    "vitest": ["vitest@1.0.0", "", { "dependencies": { "tinyspy": "^2.2.0" } }, "sha512-x"],
+    "tinyspy": ["tinyspy@2.2.0", "", {}, "sha512-x"],
+  }
+}

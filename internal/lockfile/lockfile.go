@@ -46,8 +46,12 @@ type Package struct {
 	// the package directly. False means direct, or that the lockfile does
 	// not say (requirements.txt, Pipfile.lock, poetry.lock, yarn v1).
 	Transitive bool
-	// Dev is true when the lockfile records the package as needed only for
-	// development (Composer "packages-dev").
+	// Dev is true when the lockfile shows that only development needs the
+	// package: npm "dev", pnpm "dev" (v5, v6) or a v9 importer graph walk,
+	// Pipfile.lock "develop", poetry.lock dev category or groups without
+	// "main", uv.lock dev groups, Composer "packages-dev", and Bun direct
+	// devDependencies. False means runtime or unknown, the safe default
+	// (yarn, Cargo, Go, NuGet, Gemfile, Gradle, requirements.txt).
 	Dev bool
 }
 

@@ -1,0 +1,11 @@
+{
+    "_meta": {"hash": {"sha256": "x"}, "pipfile-spec": 6, "requires": {}, "sources": []},
+    "default": {
+        "requests": {"version": "==2.32.3"},
+        "idna": {"version": "==3.10"}
+    },
+    "develop": {
+        "pytest": {"version": "==8.3.3"},
+        "idna": {"version": "==3.10"}
+    }
+}
