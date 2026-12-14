@@ -1,0 +1,19 @@
+package-lock.json (npm): 3 added, 1 changed
+  ~ gitdep 1.2.0 → 0123456789abcdef0123456789abcdef01234567
+      ! installed from git+https://github.com/acme/gitdep.git#0123456789abcdef0123456789abcdef01234567, not the registry (host github.com); not checked for vulnerabilities or malware
+      ! runs an install script
+  + evil https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team
+      ! installed from https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team, not the registry (host evil.example); not checked for vulnerabilities or malware
+  + vendored file:vendor/vendored-2.0.0.tgz
+      ! installed from a local archive: file:vendor/vendored-2.0.0.tgz; not checked for vulnerabilities or malware
+  + ours 0123456789abcdef0123456789abcdef01234567
+      installed from git+https://github.com/our-org/ours.git#0123456789abcdef0123456789abcdef01234567, not the registry (host github.com) (source github.com allowed by config)
+
+Summary: 4 changes in 1 file (3 added, 1 changed)
+  vulnerabilities: none introduced
+  flags: 3 non-registry, 1 install-script
+
+FAILED (--fail-on non-registry): 3 problems
+  - package-lock.json: gitdep is flagged non-registry
+  - package-lock.json: evil is flagged non-registry
+  - package-lock.json: vendored is flagged non-registry

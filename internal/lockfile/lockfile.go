@@ -40,7 +40,8 @@ type Package struct {
 	// License is set when the lockfile itself records it (npm v7+, Composer).
 	License string
 	// InstallScript is true when the lockfile records that the package runs
-	// install-time scripts (npm v7+ "hasInstallScript").
+	// code at install time: npm v7+ "hasInstallScript", or a Composer
+	// package of type "composer-plugin".
 	InstallScript bool
 	// Transitive is true when the lockfile shows that no project depends on
 	// the package directly. False means direct, or that the lockfile does
@@ -49,6 +50,12 @@ type Package struct {
 	// Dev is true when the lockfile records the package as needed only for
 	// development (Composer "packages-dev").
 	Dev bool
+	// Source is empty for a package from its ecosystem's registry, and
+	// otherwise says where it comes from: a git repository, a URL, or a
+	// file or directory on disk (see source.go). Such a package is never
+	// looked up by name in registries or vulnerability databases, since
+	// a package of the same name there is not the code that is installed.
+	Source string `json:"source,omitempty"`
 }
 
 // Lockfile is a parsed lockfile.
@@ -190,6 +197,7 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	pkgs, unsafe := dropUnsafe(pkgs)
+	pkgs = dropOwnCode(path, pkgs)
 	lf.Packages = dedupe(pkgs, p.ecosystem)
 	lf.Warnings = append(warnings, unsafe...)
 	return lf, nil
@@ -203,6 +211,11 @@ func dropUnsafe(pkgs []Package) ([]Package, []string) {
 	var warnings []string
 	kept := pkgs[:0]
 	for _, p := range pkgs {
+		if p.Source != "" && !unsafeText(p.Name) {
+			// A source must stay visible, or hiding a character in a URL
+			// would hide the dependency. Escape it instead.
+			p.Source, p.Version = escapeUnsafe(p.Source), escapeUnsafe(p.Version)
+		}
 		if unsafeText(p.Name) || unsafeText(p.Version) {
 			warnings = append(warnings, fmt.Sprintf("skipped %s %s: the name or version holds control or invisible characters",
 				strconv.QuoteToASCII(p.Name), strconv.QuoteToASCII(p.Version)))
@@ -237,6 +250,9 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 			out[i].Dev = out[i].Dev && p.Dev
 			if out[i].License == "" {
 				out[i].License = p.License
+			}
+			if out[i].Source == "" {
+				out[i].Source = p.Source
 			}
 			continue
 		}

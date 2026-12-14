@@ -36,18 +36,31 @@ func inspectable(e lockfile.Ecosystem) bool {
 	return e == lockfile.Npm || e == lockfile.PyPI || e == lockfile.CratesIO
 }
 
-// newestNew picks the newest version a change brings in.
+// newestNew picks the newest registry version a change brings in. A
+// package from git, a URL or a path is never downloaded from the registry:
+// the registry package of that name is other code.
 func newestNew(w work) (lockfile.Package, bool) {
-	if len(w.change.New) == 0 {
+	news := fromRegistry(w.change.New)
+	if len(news) == 0 {
 		return lockfile.Package{}, false
 	}
-	best := w.change.New[0]
-	for _, p := range w.change.New[1:] {
+	best := news[0]
+	for _, p := range news[1:] {
 		if diff.CompareVersions(p.Version, best.Version) > 0 {
 			best = p
 		}
 	}
 	return best, true
+}
+
+// registryOld is the version a change replaces, when it came from the
+// registry, for comparing inspections and publishers.
+func registryOld(w work) (lockfile.Package, bool) {
+	old, ok := newestOld(w)
+	if !ok || old.Source != "" {
+		return lockfile.Package{}, false
+	}
+	return old, true
 }
 
 // inspectAll downloads and scans the new version of each change, and the
@@ -79,7 +92,7 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 		}
 		covered++
 		add(p)
-		if old, ok := newestOld(w); ok {
+		if old, ok := registryOld(w); ok {
 			add(old)
 		}
 	}
@@ -146,7 +159,7 @@ func applyInspection(out *Change, w work, inspected map[string]*scanned) {
 		return
 	}
 	var prev *scanned
-	if old, ok := newestOld(w); ok {
+	if old, ok := registryOld(w); ok {
 		if s := inspected[pkgKey(old)]; s != nil && s.err == nil {
 			prev = s
 		}

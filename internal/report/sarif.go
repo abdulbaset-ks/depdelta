@@ -129,6 +129,9 @@ var flagRules = map[analyze.Flag]flagRule{
 	analyze.FlagSuspicious: {"SuspiciousCode", "New package code does something risky",
 		"The new version's code does something risky that deserves a human look, such as running a downloaded file or decoding a hidden payload.",
 		"warning", "5.0", []string{"security", "supply-chain"}},
+	analyze.FlagNonRegistry: {"NonRegistrySource", "Package installed from outside the registry",
+		"A new or changed package comes from a git repository, a URL, a local archive or a folder outside the repository instead of the package registry. Such code skips every registry check (advisories, metadata, code inspection), and npm and pnpm now block these sources by default. Review the source, or allow trusted ones in the sources section of .depdelta.yml.",
+		"warning", "5.0", []string{"security", "supply-chain"}},
 	analyze.FlagNewPublisher: {"NewPublisher", "Published by a different account",
 		"The new version was published by a different registry account than the previous one.",
 		"note", "3.0", []string{"security", "supply-chain"}},
@@ -272,6 +275,13 @@ func (b *sarifBuilder) addFlag(f analyze.File, c analyze.Change, fl analyze.Flag
 func (b *sarifBuilder) result(rule int, level, msg string, f analyze.File, c analyze.Change) {
 	id := b.rules[rule].ID
 	props := map[string]any{"package": inspect.Sanitize(c.Name), "ecosystem": string(f.Ecosystem), "change": string(c.Kind)}
+	if len(c.Sources) > 0 {
+		srcs := make([]string, len(c.Sources))
+		for i, s := range c.Sources {
+			srcs[i] = inspect.Sanitize(s)
+		}
+		props["sources"] = srcs
+	}
 	if len(c.To) > 0 {
 		vs := make([]string, len(c.To))
 		for i, v := range c.To {

@@ -315,6 +315,9 @@ func changeNotes(c analyze.Change) string {
 			notes = append(notes, string(f))
 		}
 	}
+	if c.SourcesAllowed {
+		notes = append(notes, allowedNote(c))
+	}
 	return strings.Join(notes, ", ")
 }
 

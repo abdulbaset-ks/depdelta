@@ -15,7 +15,6 @@ func parseGoMod(data []byte) ([]Package, []string, error) {
 		return nil, nil, fmt.Errorf("invalid go.mod: %w", err)
 	}
 	var pkgs []Package
-	local := 0
 	for _, r := range f.Require {
 		path, version := r.Mod.Path, r.Mod.Version
 		// A replace naming this exact version wins over one for all versions.
@@ -36,14 +35,13 @@ func parseGoMod(data []byte) ([]Package, []string, error) {
 			path, version = match.New.Path, match.New.Version
 		}
 		if version == "" {
-			local++ // replaced by a local directory
+			// Replaced by a directory. One inside the repository is the
+			// project's own code and is dropped later; one outside is
+			// code this change does not show.
+			pkgs = append(pkgs, Package{Name: r.Mod.Path, Version: "path:" + path, Source: "path:" + path, Transitive: r.Indirect})
 			continue
 		}
 		pkgs = append(pkgs, Package{Name: path, Version: version, Transitive: r.Indirect})
 	}
-	var warnings []string
-	if local > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s replaced by a local directory", plural(local, "module")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }

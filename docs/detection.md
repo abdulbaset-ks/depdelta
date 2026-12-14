@@ -36,6 +36,13 @@ Names of new packages are also compared with the most popular packages of
 their ecosystem (`typosquat`), and npm publishing data is compared between
 versions (`provenance-lost`, `new-publisher`).
 
+Only packages from the registry are inspected. A package installed from a
+git repository, a URL, a local archive or a folder outside the repository is
+not downloaded (depdelta never fetches code from a URL a pull request
+chose), and it is not looked up by name either, since the registry package
+of the same name is other code. Such a package gets the `non-registry` flag
+instead, with its source and host in the report, for a human to review.
+
 ## Accuracy
 
 Measured on 2026-12-13 with real malware from the

@@ -130,11 +130,15 @@ func TestNpmV3(t *testing.T) {
 
 func TestNpmV1(t *testing.T) {
 	lf := parseFixture(t, "npm-v1/package-lock.json")
-	want := []string{"lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}
+	// v1 writes git and file: dependencies as their version.
+	want := []string{"gitdep@git+https://github.com/example/gitdep#abc123", "local-thing@path:../local-thing", "lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}
 	if got := ids(lf); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if len(lf.Warnings) != 1 || !strings.Contains(lf.Warnings[0], "2 packages") {
+	if p := find(lf, "gitdep", "git+https://github.com/example/gitdep#abc123"); p == nil || p.Source != p.Version {
+		t.Errorf("gitdep = %+v, want its source", p)
+	}
+	if len(lf.Warnings) != 0 {
 		t.Errorf("warnings = %v", lf.Warnings)
 	}
 }
@@ -145,9 +149,9 @@ func TestPython(t *testing.T) {
 		want     []string
 		warnings int
 	}{
-		{"requirements/new/requirements.txt", []string{"django@4.2.17", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 2},
+		{"requirements/new/requirements.txt", []string{"django@4.2.17", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 2},
 		{"requirements/old/requirements.txt", []string{"django@3.2.10", "pyyaml@5.3.1", "requests@2.25.0"}, 2},
-		{"pipfile/new/Pipfile.lock", []string{"jinja2@3.1.4", "pytest@8.3.3", "urllib3@2.2.2"}, 1},
+		{"pipfile/new/Pipfile.lock", []string{"jinja2@3.1.4", "pytest@8.3.3", "tool@git+https://github.com/example/tool.git#abc123", "urllib3@2.2.2"}, 0},
 		{"poetry/new/poetry.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3"}, 0},
 		{"uv/new/uv.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "idna@3.22", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3", "urllib3@2.8.0"}, 0},
 	}
@@ -173,18 +177,22 @@ func TestGoMod(t *testing.T) {
 	if got := ids(lf); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if len(lf.Warnings) != 1 {
+	// The replace with ./tools is the project's own code.
+	if len(lf.Warnings) != 0 {
 		t.Errorf("warnings = %v", lf.Warnings)
 	}
 }
 
 func TestCargo(t *testing.T) {
 	lf := parseFixture(t, "cargo/new/Cargo.lock")
-	want := []string{"smallvec@1.13.2", "time@0.3.36"}
+	want := []string{"mygit@0123456789abcdef", "smallvec@1.13.2", "time@0.3.36"}
 	if got := ids(lf); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
-	if len(lf.Warnings) != 1 {
+	if p := find(lf, "mygit", "0123456789abcdef"); p == nil || p.Source != "git+https://github.com/example/mygit#0123456789abcdef" {
+		t.Errorf("mygit = %+v", p)
+	}
+	if len(lf.Warnings) != 0 {
 		t.Errorf("warnings = %v", lf.Warnings)
 	}
 }
@@ -310,20 +318,20 @@ func TestToolAndTransitive(t *testing.T) {
 		transitive int
 	}{
 		{"npm/new/package-lock.json", ToolNpm, []string{"esbuild@0.19.0", "express@4.17.1", "lodash@4.17.21", "string-width@4.2.3"}, 75},
-		{"npm-v1/package-lock.json", ToolNpm, []string{"lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}, 0}, // v1 does not say
+		{"npm-v1/package-lock.json", ToolNpm, []string{"gitdep@git+https://github.com/example/gitdep#abc123", "local-thing@path:../local-thing", "lodash@4.17.15", "minimist@0.0.8", "minimist@1.2.0", "mkdirp@0.5.1", "string-width@4.2.3"}, 0}, // v1 does not say
 		{"yarn-classic/new/yarn.lock", ToolYarn, jsTree, 0}, // Yarn 1 does not say
 		{"yarn-berry/new/yarn.lock", ToolYarnBerry, jsDirect, 13},
 		{"pnpm-v9/new/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
 		{"pnpm-v6/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
 		{"pnpm-v5/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
 		{"pnpm-v12/pnpm-lock.yaml", ToolPnpm, jsDirect, 30},
-		{"requirements/new/requirements.txt", ToolPip, []string{"django@4.2.17", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 0},
-		{"pipfile/new/Pipfile.lock", ToolPipenv, []string{"jinja2@3.1.4", "pytest@8.3.3", "urllib3@2.2.2"}, 0},
+		{"requirements/new/requirements.txt", ToolPip, []string{"django@4.2.17", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 0},
+		{"pipfile/new/Pipfile.lock", ToolPipenv, []string{"jinja2@3.1.4", "pytest@8.3.3", "tool@git+https://github.com/example/tool.git#abc123", "urllib3@2.2.2"}, 0},
 		{"uv/new/uv.lock", ToolUv, []string{"jinja2@3.1.4", "pyyaml@6.0.1", "requests@2.32.3"}, 7},
 		{"gomod/new/go.mod", ToolGo, []string{"github.com/exact/name@v1.0.1", "github.com/gin-gonic/gin@v1.9.1", "golang.org/x/net@v0.33.0"}, 1},
-		{"cargo/new/Cargo.lock", ToolCargo, []string{"smallvec@1.13.2", "time@0.3.36"}, 0},
+		{"cargo/new/Cargo.lock", ToolCargo, []string{"mygit@0123456789abcdef", "smallvec@1.13.2", "time@0.3.36"}, 0},
 		{"nuget/new/packages.lock.json", ToolNuGet, []string{"Newtonsoft.Json@13.0.3", "Serilog@3.1.1"}, 4},
-		{"bun/new/bun.lock", ToolBun, []string{"@babel/code-frame@7.22.13", "lodash@4.17.21", "semver@7.5.1", "string-width@4.2.3"}, 13},
+		{"bun/new/bun.lock", ToolBun, []string{"@babel/code-frame@7.22.13", "local-config@path:../config", "lodash@4.17.21", "semver@7.5.1", "string-width@4.2.3", "tiny-utils@5e1f2a3"}, 13},
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {

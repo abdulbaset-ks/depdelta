@@ -54,10 +54,15 @@ const (
 	// FlagLicenseDenied: the package's license is not accepted by the
 	// licenses section of the repository config.
 	FlagLicenseDenied Flag = "license-denied"
+	// FlagNonRegistry: the change installs a package from a git
+	// repository, a URL or a path outside the repository instead of the
+	// registry. Nothing about such code is checked: no advisories, no
+	// metadata, no code inspection.
+	FlagNonRegistry Flag = "non-registry"
 )
 
 // AllFlags lists every flag, in display order.
-var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagInstallScript,
+var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagNonRegistry, FlagInstallScript,
 	FlagRecent, FlagNewPublisher, FlagLicenseDenied, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
@@ -98,7 +103,16 @@ type Change struct {
 	// new and previous versions, when the registry says (npm).
 	Publisher         string `json:"publisher,omitempty"`
 	PreviousPublisher string `json:"previous_publisher,omitempty"`
-	Flags             []Flag `json:"flags,omitempty"`
+	// Sources are the non-registry sources the change brings in (git
+	// repositories, URLs, paths), as the lockfile writes them; Host is
+	// the host of the first one, empty for a local path. They come from
+	// the change under review, so reports must escape them.
+	Sources []string `json:"sources,omitempty"`
+	Host    string   `json:"host,omitempty"`
+	// SourcesAllowed is true when the sources section of the repository
+	// config allows every one of Sources, so the change is not flagged.
+	SourcesAllowed bool   `json:"sources_allowed,omitempty"`
+	Flags          []Flag `json:"flags,omitempty"`
 	// Remedy is the one upgrade that removes the most of the package's
 	// introduced and remaining vulnerabilities.
 	Remedy *PackageFix `json:"remedy,omitempty"`
@@ -214,13 +228,15 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 
 	// Vulnerabilities for every version that appears or disappears, and for
 	// versions kept alongside them (so a flaw still present is not "resolved").
+	// Packages from git, URLs or paths are never looked up by name: the
+	// registry package of that name is not the code that is installed.
 	var vulns map[string][]osv.Vuln
 	if opts.OSV != nil {
 		var q []lockfile.Package
 		for _, w := range all {
-			q = append(q, w.change.New...)
-			q = append(q, w.change.Gone...)
-			q = append(q, w.kept...)
+			q = append(q, fromRegistry(w.change.New)...)
+			q = append(q, fromRegistry(w.change.Gone)...)
+			q = append(q, fromRegistry(w.kept)...)
 		}
 		var err error
 		if vulns, err = opts.OSV.Query(ctx, uniq(q)); err != nil {
@@ -233,8 +249,8 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 	if opts.DepsDev != nil {
 		var q []lockfile.Package
 		for _, w := range all {
-			q = append(q, w.change.New...)
-			if prev, ok := newestOld(w); ok {
+			q = append(q, fromRegistry(w.change.New)...)
+			if prev, ok := newestOld(w); ok && prev.Source == "" {
 				q = append(q, prev)
 			}
 		}
@@ -263,7 +279,13 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			out.fixer = func(vs []Vuln) *PackageFix { return packageFix(vs, c, t) }
 			out.Remedy = out.fixer(append(append([]Vuln{}, out.Introduced...), out.Remaining...))
 		}
-		if c.Kind == diff.Added {
+		out.Sources = sources(c.New)
+		if len(out.Sources) > 0 {
+			out.Host = lockfile.SourceHost(out.Sources[0])
+		}
+		// A name only imitates a popular package to someone who installs
+		// it from the registry.
+		if c.Kind == diff.Added && len(out.Sources) == 0 {
 			if m, ok := typo.Check(c.Ecosystem, c.Name); ok {
 				out.Typosquat = &m
 			}
@@ -280,7 +302,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, resolved []Vuln) {
 	collect := func(pkgs []lockfile.Package) []Vuln {
 		var out []Vuln
-		for _, p := range pkgs {
+		for _, p := range fromRegistry(pkgs) {
 			for _, v := range vulns[osv.Key(p)] {
 				out = addVuln(out, v, p.Version)
 			}
@@ -322,6 +344,9 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 	}
 	if out.Typosquat != nil {
 		out.Flags = append(out.Flags, FlagTyposquat)
+	}
+	if len(out.Sources) > 0 {
+		out.Flags = append(out.Flags, FlagNonRegistry)
 	}
 	// Install scripts: known from npm lockfiles.
 	hadScript := false
@@ -488,6 +513,28 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// fromRegistry keeps the packages that come from their registry.
+func fromRegistry(pkgs []lockfile.Package) []lockfile.Package {
+	var out []lockfile.Package
+	for _, p := range pkgs {
+		if p.Source == "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// sources lists the distinct non-registry sources of pkgs.
+func sources(pkgs []lockfile.Package) []string {
+	var out []string
+	for _, p := range pkgs {
+		if p.Source != "" && !contains(out, p.Source) {
+			out = append(out, p.Source)
+		}
+	}
+	return out
 }
 
 func uniq(pkgs []lockfile.Package) []lockfile.Package {

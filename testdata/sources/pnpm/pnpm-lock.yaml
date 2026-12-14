@@ -1,0 +1,51 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      gitdep:
+        specifier: github:acme/gitdep
+        version: https://codeload.github.com/acme/gitdep/tar.gz/0123456789abcdef0123456789abcdef01234567
+      giturl:
+        specifier: git+https://gitlab.com/acme/giturl.git
+        version: git+https://gitlab.com/acme/giturl.git#89abcdef0123456789abcdef0123456789abcdef
+      lodash:
+        specifier: ^4.17.21
+        version: 4.17.21
+      tarball:
+        specifier: https://cdn.example.com/tarball-1.0.0.tgz
+        version: https://cdn.example.com/tarball-1.0.0.tgz
+      local:
+        specifier: file:./libs/local
+        version: file:libs/local
+      far:
+        specifier: file:../far
+        version: file:../far
+      ws:
+        specifier: workspace:*
+        version: link:packages/ws
+
+packages:
+  gitdep@https://codeload.github.com/acme/gitdep/tar.gz/0123456789abcdef0123456789abcdef01234567:
+    resolution: {tarball: https://codeload.github.com/acme/gitdep/tar.gz/0123456789abcdef0123456789abcdef01234567}
+    version: 1.2.0
+
+  giturl@git+https://gitlab.com/acme/giturl.git#89abcdef0123456789abcdef0123456789abcdef:
+    resolution: {commit: 89abcdef0123456789abcdef0123456789abcdef, repo: https://gitlab.com/acme/giturl.git, type: git}
+    version: 0.3.0
+
+  lodash@4.17.21:
+    resolution: {integrity: sha512-x}
+
+  tarball@https://cdn.example.com/tarball-1.0.0.tgz:
+    resolution: {tarball: https://cdn.example.com/tarball-1.0.0.tgz}
+    version: 1.0.0
+
+  local@file:libs/local:
+    resolution: {directory: libs/local, type: directory}
+
+  far@file:../far:
+    resolution: {directory: ../far, type: directory}
+
+snapshots:
+  lodash@4.17.21: {}

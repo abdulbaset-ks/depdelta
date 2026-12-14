@@ -214,10 +214,51 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 		return "name looks like a popular package"
 	case analyze.FlagProvenanceLost:
 		return "published without the provenance or trusted publishing the previous version had (a sign of a stolen token)"
+	case analyze.FlagNonRegistry:
+		return sourceNote(c) + "; not checked for vulnerabilities or malware"
 	case analyze.FlagNewPublisher:
 		return fmt.Sprintf("published by %s; the previous version by %s", inspect.Sanitize(c.Publisher), inspect.Sanitize(c.PreviousPublisher))
 	}
 	return string(f)
+}
+
+// maxSource bounds how much of a source a report shows.
+const maxSource = 200
+
+// sourceNote says where a non-registry change installs from. Sources come
+// from the change under review: control characters are replaced and long
+// ones shortened.
+func sourceNote(c analyze.Change) string {
+	if len(c.Sources) == 0 {
+		return "installed from outside the registry"
+	}
+	src := shortLine(inspect.Sanitize(c.Sources[0]), maxSource)
+	var s string
+	switch {
+	case strings.HasPrefix(c.Sources[0], "path:"):
+		s = "installed from a folder outside the repository: " + src
+	case strings.HasPrefix(c.Sources[0], "file:"):
+		s = "installed from a local archive: " + src
+	default:
+		s = "installed from " + src + ", not the registry"
+		if c.Host != "" {
+			s += " (host " + inspect.Sanitize(c.Host) + ")"
+		}
+	}
+	if n := len(c.Sources) - 1; n > 0 {
+		s += fmt.Sprintf(" and %s", plural(n, "other source"))
+	}
+	return s
+}
+
+// allowedNote says that a change's non-registry source is allowed by the
+// repository config.
+func allowedNote(c analyze.Change) string {
+	where := c.Host
+	if where == "" && len(c.Sources) > 0 {
+		where = shortLine(c.Sources[0], 80)
+	}
+	return "source " + inspect.Sanitize(where) + " allowed by config"
 }
 
 // evidenceLines describes inspection findings as "file:line: snippet".

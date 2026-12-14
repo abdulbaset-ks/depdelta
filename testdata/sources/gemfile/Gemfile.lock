@@ -1,0 +1,35 @@
+GIT
+  remote: https://github.com/acme/internal-auth.git
+  revision: 4f1c2d9b7e8a6f5d3c2b1a0e9f8d7c6b5a4f3e2d
+  branch: main
+  specs:
+    internal-auth (0.4.0)
+      rack (>= 2.0)
+
+PATH
+  remote: engines/billing
+  specs:
+    billing (0.1.0)
+
+PATH
+  remote: ../shared-gems/money
+  specs:
+    money (1.0.0)
+
+PLUGIN SOURCE
+  remote: https://github.com/acme/bundler-plugin.git
+  revision: 0123456789abcdef0123456789abcdef01234567
+  specs:
+    acme-plugin (0.2.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    rack (3.0.9)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  internal-auth!
+  rack

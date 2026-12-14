@@ -33,7 +33,9 @@ type Config struct {
 	// FailOnFlags are flag names that fail the run.
 	FailOnFlags []string
 	Licenses    analyze.LicensePolicy
-	Ignore      []Ignore
+	// Sources are the non-registry sources the project trusts.
+	Sources analyze.SourcePolicy
+	Ignore  []Ignore
 }
 
 // Ignore is one entry of the ignore list.
@@ -137,6 +139,24 @@ func Parse(name string, data []byte) (*Config, error) {
 				"deny": func(n *yaml.Node) (err error) {
 					c.Licenses.Deny, err = p.list(n, "licenses.deny")
 					return err
+				},
+			})
+		},
+		"sources": func(n *yaml.Node) error {
+			return p.mapping(n, "sources", map[string]func(*yaml.Node) error{
+				"allow": func(n *yaml.Node) error {
+					list, err := p.list(n, "sources.allow")
+					if err != nil {
+						return err
+					}
+					for i, s := range list {
+						pat, err := analyze.ParseSourcePattern(s)
+						if err != nil {
+							return p.errorf(n.Content[i], "sources.allow: %v", err)
+						}
+						c.Sources.Allow = append(c.Sources.Allow, pat)
+					}
+					return nil
 				},
 			})
 		},

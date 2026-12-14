@@ -1,0 +1,11 @@
+{
+    "_meta": {"hash": {"sha256": "x"}, "pipfile-spec": 6, "requires": {}, "sources": []},
+    "default": {
+        "requests": {"version": "==2.32.3"},
+        "tool": {"git": "https://github.com/acme/tool.git", "ref": "0123456789abcdef0123456789abcdef01234567"},
+        "self": {"editable": true, "path": "."},
+        "outside": {"path": "../outside"},
+        "remote": {"file": "https://example.com/remote-2.0.tar.gz"}
+    },
+    "develop": {}
+}

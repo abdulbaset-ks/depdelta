@@ -1,0 +1,203 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "depdelta",
+          "version": "v0.0.0-test",
+          "informationUri": "https://github.com/abdulbaset-ks/depdelta",
+          "rules": [
+            {
+              "id": "non-registry",
+              "name": "NonRegistrySource",
+              "shortDescription": {
+                "text": "Package installed from outside the registry"
+              },
+              "fullDescription": {
+                "text": "A new or changed package comes from a git repository, a URL, a local archive or a folder outside the repository instead of the package registry. Such code skips every registry check (advisories, metadata, code inspection), and npm and pnpm now block these sources by default. Review the source, or allow trusted ones in the sources section of .depdelta.yml."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "A new or changed package comes from a git repository, a URL, a local archive or a folder outside the repository instead of the package registry. Such code skips every registry check (advisories, metadata, code inspection), and npm and pnpm now block these sources by default. Review the source, or allow trusted ones in the sources section of .depdelta.yml."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "security-severity": "5.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            },
+            {
+              "id": "install-script",
+              "name": "InstallScript",
+              "shortDescription": {
+                "text": "Package runs an install script"
+              },
+              "fullDescription": {
+                "text": "A new or updated package runs a script at install time, which can execute any code on developer machines and in CI."
+              },
+              "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
+              "help": {
+                "text": "A new or updated package runs a script at install time, which can execute any code on developer machines and in CI."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "supply-chain"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "non-registry",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "gitdep 1.2.0 → 0123456789abcdef0123456789abcdef01234567 (changed): installed from git+https://github.com/acme/gitdep.git#0123456789abcdef0123456789abcdef01234567, not the registry (host github.com); not checked for vulnerabilities or malware"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "e81a0ab1e908560685d1334b572d288d"
+          },
+          "properties": {
+            "change": "changed",
+            "ecosystem": "npm",
+            "package": "gitdep",
+            "sources": [
+              "git+https://github.com/acme/gitdep.git#0123456789abcdef0123456789abcdef01234567"
+            ],
+            "versions": [
+              "0123456789abcdef0123456789abcdef01234567"
+            ]
+          }
+        },
+        {
+          "ruleId": "install-script",
+          "ruleIndex": 1,
+          "level": "note",
+          "message": {
+            "text": "gitdep 1.2.0 → 0123456789abcdef0123456789abcdef01234567 (changed): runs an install script"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "e42fc7559c0d8f7c84af3800513f406c"
+          },
+          "properties": {
+            "change": "changed",
+            "ecosystem": "npm",
+            "package": "gitdep",
+            "sources": [
+              "git+https://github.com/acme/gitdep.git#0123456789abcdef0123456789abcdef01234567"
+            ],
+            "versions": [
+              "0123456789abcdef0123456789abcdef01234567"
+            ]
+          }
+        },
+        {
+          "ruleId": "non-registry",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "evil https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team (added): installed from https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team, not the registry (host evil.example); not checked for vulnerabilities or malware"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "1b07ef44746d340a19470e8d2d319597"
+          },
+          "properties": {
+            "change": "added",
+            "ecosystem": "npm",
+            "package": "evil",
+            "sources": [
+              "https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team"
+            ],
+            "versions": [
+              "https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team"
+            ]
+          }
+        },
+        {
+          "ruleId": "non-registry",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "vendored file:vendor/vendored-2.0.0.tgz (added): installed from a local archive: file:vendor/vendored-2.0.0.tgz; not checked for vulnerabilities or malware"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "package-lock.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "depdelta/v1": "dbdc642a802b6b1c3376165f59b26553"
+          },
+          "properties": {
+            "change": "added",
+            "ecosystem": "npm",
+            "package": "vendored",
+            "sources": [
+              "file:vendor/vendored-2.0.0.tgz"
+            ],
+            "versions": [
+              "file:vendor/vendored-2.0.0.tgz"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

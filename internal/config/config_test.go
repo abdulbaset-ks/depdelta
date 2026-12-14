@@ -56,6 +56,27 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseSources(t *testing.T) {
+	c, err := Parse("c.yml", []byte("fail-on-flags: [non-registry]\nsources:\n  allow:\n    - github.com/acme/*\n    - https://git.internal.example\n    - file:vendor/\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FailOnValue() != "non-registry" || len(c.Sources.Allow) != 3 {
+		t.Fatalf("config = %+v", c)
+	}
+	for src, want := range map[string]bool{
+		"git+https://github.com/acme/tool.git#abc1234": true,
+		"git+https://github.com/evil/tool.git#abc1234": false,
+		"https://git.internal.example/x/y.tgz":         true,
+		"file:vendor/x-1.0.0.tgz":                      true,
+		"file:other/x-1.0.0.tgz":                       false,
+	} {
+		if got := c.Sources.Allows(src); got != want {
+			t.Errorf("Allows(%q) = %v, want %v", src, got, want)
+		}
+	}
+}
+
 func TestParseEmpty(t *testing.T) {
 	for _, in := range []string{"", "# nothing yet\n", "---\n", "fail-on: none\n---\n", "---\n---\n"} {
 		c, err := Parse("c.yml", []byte(in))
@@ -67,7 +88,7 @@ func TestParseEmpty(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"fail-on: high\nfial-on-flags: [typosquat]\n", `c.yml:2: unknown key "fial-on-flags" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses)`},
+		{"fail-on: high\nfial-on-flags: [typosquat]\n", `c.yml:2: unknown key "fial-on-flags" in the top level (known keys: fail-on, fail-on-flags, ignore, licenses, sources)`},
 		{"licenses:\n  allow: [MIT]\n  denny: [GPL-3.0-only]\n", `c.yml:3: unknown key "denny" in licenses (known keys: allow, deny)`},
 		{"ignore:\n  - id: X\n    reason: r\n    expiry: 2027-01-01\n", `c.yml:4: unknown key "expiry" in an ignore entry`},
 		{"ignore:\n  - id: GHSA-1\n", "c.yml:2: the ignore entry for GHSA-1 needs a reason"},
@@ -90,6 +111,14 @@ func TestParseErrors(t *testing.T) {
 		{"---\n---\nfail-on: high\n", "c.yml:3: a second YAML document"},
 		{"fail-on: high\n---\nfail-on: none\n", "c.yml:3: a second YAML document"},
 		{"fail-on: high\n---\nfail-on: [\n", "c.yml: line 3:"},
+		{"sources:\n  alow: [github.com/acme]\n", `c.yml:2: unknown key "alow" in sources (known keys: allow)`},
+		{"sources: [github.com/acme]\n", "sources must be a mapping"},
+		{"sources:\n  allow: github.com/acme\n", "sources.allow must be a list"},
+		{"sources:\n  allow:\n    - github.com/acme\n    - \"*\"\n", `c.yml:4: sources.allow: source "*": give a host`},
+		{"sources:\n  allow: [github.com/*/tools]\n", "a * may only start the host"},
+		{"sources:\n  allow: [\"git@github.com:acme\"]\n", "write a host and an optional path"},
+		{"sources:\n  allow: [\"file:\"]\n", `give a path after the "file:" prefix`},
+		{"fail-on-flags: [non-registy]\n", `unknown flag "non-registy"`},
 	}
 	for _, c := range cases {
 		_, err := Parse("c.yml", []byte(c.in))

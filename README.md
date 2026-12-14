@@ -19,7 +19,11 @@ answers the questions a reviewer should ask:
 - **Is the name a lookalike** of a popular package (`yarsg` for `yargs`)?
 - **Was it published differently?** For example without the build provenance
   the previous version had, a common sign of a stolen publishing token.
-- **Does a new package run code at install time?**
+- **Does a new package run code at install time?** (npm install scripts,
+  Composer plugins)
+- **Does it come from outside the registry?** A git repository, a download
+  URL or a folder outside the repository skips every registry check, so
+  depdelta lists it, with its source and host.
 - **Was this version published a few hours ago?** Most malicious releases are caught within days.
 - **Did the license change?** Is the version deprecated? Is it a major bump?
 
@@ -147,8 +151,14 @@ number of **flags**:
 - `typosquat`: a new package's name imitates a popular package.
 - `provenance-lost`: the previous version had npm provenance or trusted
   publishing and the new one does not.
+- `non-registry`: the change adds or changes a package installed from a git
+  repository, a URL, a local archive or a folder outside the repository.
+  Nothing about such code is checked (no advisories, metadata or code
+  inspection). Trusted sources can be allowed in the
+  [config file](#repository-config).
 - `new-publisher`: a different npm account published the new version.
-- `install-script`: a new or updated npm package runs a script at install time.
+- `install-script`: a new or updated package runs code at install time: an
+  npm install script, or a Composer plugin.
 - `recent`: a new version was published within `--min-age`.
 - `license-denied`: the license is not accepted by the `licenses` section of
   the [config file](#repository-config).
@@ -193,6 +203,9 @@ licenses:
   allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause]
   deny: [AGPL-3.0-only]
 
+sources:
+  allow: [github.com/your-org, git.internal.example]
+
 ignore:
   - id: GHSA-c2qf-rxjj-qqgw          # aliases such as the CVE id match too
     reason: only used by build scripts, never on user input
@@ -206,6 +219,9 @@ ignore:
 - `licenses`: a new or updated package whose license is denied, or missing
   from a non-empty `allow` list, is flagged `license-denied`. SPDX
   expressions such as `MIT OR Apache-2.0` are understood.
+- `sources`: git repositories, URLs and paths the project trusts, by host and
+  optional path prefix. Packages from them are still listed, but not flagged
+  `non-registry`.
 - `ignore`: every entry needs a `reason`. After its `expires` date an entry
   stops applying and the report says so. Ignored findings are always listed,
   with their reasons, in every report, so nothing is hidden silently.
@@ -333,8 +349,18 @@ Only package names and versions are sent to these services, never your code.
 - `requirements.txt` lines without an exact `==` pin cannot be checked and are
   reported as skipped. Pin your dependencies, for example with `pip-compile`
   or `uv pip compile`.
-- Packages installed from git, URLs or local paths are skipped, with a note.
-- Install-script detection needs an npm v7+ `package-lock.json`.
+- Packages installed from git, URLs or local paths are listed and flagged
+  `non-registry`, but their code is not downloaded or checked. Folders inside
+  the repository (workspace members, Cargo path dependencies, local packages)
+  are the project's own code and are not listed. Which folders are inside is
+  judged from the lockfile's path in the repository; when two files outside
+  git are compared, only folders under the lockfile's own folder count.
+- An npm or Yarn 1 tarball on a company registry counts as a registry package
+  when its URL has the registry layout (`/<name>/-/<name>-<version>.tgz`) and
+  no `package.json` in the lockfile asked for a URL. On the public npm
+  registry the URL must name exactly that package and version.
+- Install-script detection needs an npm v7+ `package-lock.json`, or a
+  `composer.lock` (Composer plugins).
 - Code inspection covers npm (including Bun), PyPI and crates.io. Ruby, PHP,
   .NET and Java packages are checked for vulnerabilities and metadata only.
 - deps.dev has no data for Packagist, so PHP packages get no license or age

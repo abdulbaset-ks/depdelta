@@ -52,11 +52,16 @@ func TestBaseFindsMoreEcosystems(t *testing.T) {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
 	for _, want := range []string{
-		"ruby/Gemfile.lock (RubyGems): 5 added, 7 upgraded",
-		"php/composer.lock (Packagist): 3 added, 3 upgraded",
+		"ruby/Gemfile.lock (RubyGems): 6 added, 7 upgraded",
+		"php/composer.lock (Packagist): 4 added, 3 upgraded",
 		"dotnet/packages.lock.json (NuGet): 2 added, 2 upgraded",
-		"web/bun.lock (npm): 16 added, 1 upgraded",
+		"web/bun.lock (npm): 17 added, 1 upgraded",
 		"java/app/gradle.lockfile (Maven): 4 added, 4 upgraded",
+		// Git dependencies are listed and flagged. The path dependencies
+		// (php's ../shared, web's ../config, ruby's engines/billing) stay
+		// inside this repository, so they are its own code.
+		"installed from git+https://github.com/acme/tiny-utils#5e1f2a3, not the registry (host github.com)",
+		"flags: 3 non-registry, 5 major",
 	} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q in:\n%s", want, r.stdout)
