@@ -21,6 +21,9 @@ licenses:
   allow: [MIT, ISC, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD]
   deny: [AGPL-3.0-only, AGPL-3.0-or-later]
 
+sources:
+  allow: [github.com/your-org, "*.internal.example"]
+
 ignore:
   - id: GHSA-c2qf-rxjj-qqgw
     reason: semver is only used by our build scripts, never on user input
@@ -49,7 +52,7 @@ fail-on: high
 
 A list of flags that make the run fail when any changed package carries one.
 The names are the flags of `--fail-on`: `malicious-code`, `suspicious-code`,
-`typosquat`, `provenance-lost`, `new-publisher`, `install-script`, `recent`,
+`typosquat`, `provenance-lost`, `non-registry`, `new-publisher`, `install-script`, `recent`,
 `license-denied`, `license-changed`, `deprecated` and `major`.
 
 ```yaml
@@ -113,6 +116,46 @@ licenses:
   flagged, which includes every package except npm and Composer lockfile
   entries when running with `--offline` or `--no-metadata`.
 - Removed packages are never flagged.
+
+### `sources`
+
+Git repositories, download URLs and local paths the project trusts. A package
+installed from outside its registry is flagged `non-registry`, since nothing
+about its code is checked: no advisories, no metadata, no code inspection.
+When every source a change brings in matches an `allow` entry, the change is
+still listed, with its source, but not flagged.
+
+```yaml
+sources:
+  allow:
+    - github.com/your-org          # every repository of an organization
+    - github.com/other-org/one-repo
+    - git.internal.example         # every path on a host
+    - "*.internal.example"         # every subdomain (quote a leading *)
+    - file:vendor/                 # archives committed under vendor/
+    - path:../shared               # a folder next to the repository
+```
+
+- A host entry matches the host exactly; `*.example.com` matches its
+  subdomains, not `example.com` itself. A scheme (`https://`) may be written
+  and is ignored.
+- A path after the host matches whole path segments: `github.com/acme`
+  covers `github.com/acme/tool` but not `github.com/acme-evil/tool`. A
+  trailing `/*` changes nothing. Paths are compared without regard to case
+  and without a `.git` suffix, and `..` segments are resolved first.
+- `file:` and `path:` entries match local archives and folders by path
+  prefix, as the report shows them (relative to the lockfile).
+- The source is what the lockfile records, which the pull request can edit,
+  so allow only hosts and organizations whose code you trust as a whole.
+  To accept one package instead, use an `ignore` entry with `package`.
+
+Folders inside the repository (workspace members, monorepo packages, Cargo
+path dependencies, Composer path repositories, `go.mod` replacements with a
+local folder) are the project's own code, reviewed in the same change, and
+are not listed at all. A folder outside the repository (`../other-repo`) is
+flagged, since its code is not part of the change. depdelta judges this from
+the lockfile's path in the repository; when it compares two files outside
+git, only folders under the lockfile's own folder count as inside.
 
 ### `ignore`
 

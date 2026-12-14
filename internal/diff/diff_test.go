@@ -135,3 +135,31 @@ func TestComputeFixtures(t *testing.T) {
 		t.Error("string-width is unchanged and must not be reported")
 	}
 }
+
+func TestComputeNonRegistryIsChanged(t *testing.T) {
+	git := func(commit string) lockfile.Package {
+		return lockfile.Package{Name: "tool", Version: commit, Source: "git+https://github.com/acme/tool#" + commit}
+	}
+	reg := lockfile.Package{Name: "tool", Version: "1.0.0"}
+	cases := []struct {
+		name          string
+		before, after []lockfile.Package
+		want          Kind
+	}{
+		{"registry to git", []lockfile.Package{reg}, []lockfile.Package{git("abcdef1")}, Changed},
+		{"git to registry", []lockfile.Package{git("abcdef1")}, []lockfile.Package{reg}, Changed},
+		// Hex commits would otherwise compare as numbers.
+		{"commit to commit", []lockfile.Package{git("1111111")}, []lockfile.Package{git("2222222")}, Changed},
+		{"added", nil, []lockfile.Package{git("abcdef1")}, Added},
+		{"removed", []lockfile.Package{git("abcdef1")}, nil, Removed},
+		{"registry upgrade", []lockfile.Package{reg}, []lockfile.Package{{Name: "tool", Version: "1.1.0"}}, Upgraded},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Compute(&lockfile.Lockfile{Ecosystem: lockfile.Npm, Packages: c.before}, &lockfile.Lockfile{Ecosystem: lockfile.Npm, Packages: c.after})
+			if len(got) != 1 || got[0].Kind != c.want {
+				t.Errorf("got %+v, want one %s change", got, c.want)
+			}
+		})
+	}
+}

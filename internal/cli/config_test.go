@@ -211,3 +211,48 @@ func TestLicenseDeniedNeedsAPolicy(t *testing.T) {
 		t.Errorf("exit %d: %s", r.code, r.stderr)
 	}
 }
+
+// Non-registry sources fail a run that lists the flag, unless the sources
+// section allows them; allowed ones are still listed. (The fixture's link
+// to ../outside resolves to outside/, next to new/, so it counts as this
+// project's own code here.)
+func TestConfigSources(t *testing.T) {
+	cases := []struct {
+		name   string
+		config string
+		code   int
+		want   []string
+		reject []string
+	}{
+		{name: "flagged and failing", config: "fail-on-flags: [non-registry]\n", code: ExitFailed,
+			want: []string{"gitdep 0123456789abcdef0123456789abcdef01234567", "not the registry (host github.com)", "flags: 5 non-registry", "FAILED (fail-on non-registry in .depdelta.yml): 5 problems"}},
+		{name: "partly allowed", config: "fail-on-flags: [non-registry]\nsources:\n  allow: [github.com/acme, cdn.example.com, \"file:vendor\"]\n", code: ExitFailed,
+			want:   []string{"(source github.com allowed by config)", "flags: 2 non-registry", "mimic is flagged non-registry", "swapped is flagged non-registry"},
+			reject: []string{"gitdep is flagged", "tarball is flagged", "vendored is flagged"}},
+		{name: "not in the policy", config: "", code: ExitOK, want: []string{"flags: 5 non-registry"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "old", "package-lock.json"), []byte(`{"lockfileVersion":3,"packages":{"":{"name":"app"}}}`))
+			write(t, filepath.Join(dir, "new", "package-lock.json"), fixture(t, "sources/npm/package-lock.json"))
+			if c.config != "" {
+				write(t, filepath.Join(dir, ".depdelta.yml"), []byte(c.config))
+			}
+			r := runCLI(t, dir, "old/package-lock.json", "new/package-lock.json", "--offline")
+			if r.code != c.code {
+				t.Fatalf("exit %d, want %d\n%s%s", r.code, c.code, r.stdout, r.stderr)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(r.stdout, w) {
+					t.Errorf("missing %q in:\n%s", w, r.stdout)
+				}
+			}
+			for _, bad := range c.reject {
+				if strings.Contains(r.stdout, bad) {
+					t.Errorf("unexpected %q in:\n%s", bad, r.stdout)
+				}
+			}
+		})
+	}
+}

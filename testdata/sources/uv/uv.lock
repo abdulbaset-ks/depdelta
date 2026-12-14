@@ -1,0 +1,42 @@
+version = 1
+requires-python = ">=3.12"
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "member" },
+    { name = "requests" },
+    { name = "tool" },
+]
+
+[[package]]
+name = "member"
+version = "0.1.0"
+source = { editable = "packages/member" }
+
+[[package]]
+name = "requests"
+version = "2.32.3"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "tool"
+version = "0.4.0"
+source = { git = "https://github.com/acme/tool?rev=main#0123456789abcdef0123456789abcdef01234567" }
+
+[[package]]
+name = "remote"
+version = "2.0"
+source = { url = "https://example.com/remote-2.0.tar.gz" }
+
+[[package]]
+name = "wheel-thing"
+version = "1.0"
+source = { path = "dist/wheel_thing-1.0-py3-none-any.whl" }
+
+[[package]]
+name = "outside"
+version = "0.1.0"
+source = { directory = "../outside" }

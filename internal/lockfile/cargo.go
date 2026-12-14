@@ -22,11 +22,12 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 	}
 	var pkgs []Package
 	var direct map[string]bool
-	git := 0
+	other := 0
 	for _, p := range lock.Package {
 		switch {
 		case p.Source == "":
-			// A crate in this workspace: what it depends on is direct.
+			// A crate in this workspace, or a path dependency: the
+			// project's own code. What it depends on is direct.
 			if direct == nil {
 				direct = map[string]bool{}
 			}
@@ -37,14 +38,20 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 			}
 		case strings.HasPrefix(p.Source, "registry+"), strings.HasPrefix(p.Source, "sparse+"):
 			pkgs = append(pkgs, Package{Name: p.Name, Version: p.Version})
+		case strings.HasPrefix(p.Source, "git+"):
+			// git+https://github.com/x/y?branch=main#<commit>
+			repo, commit, _ := strings.Cut(p.Source, "#")
+			pkg := Package{Name: p.Name}
+			pkg.Source, pkg.Version = gitSource(repo, commit)
+			pkgs = append(pkgs, pkg)
 		default:
-			git++
+			other++
 		}
 	}
 	markTransitive(pkgs, direct)
 	var warnings []string
-	if git > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from git or other non-registry sources", plural(git, "crate")))
+	if other > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s from an unknown kind of source", plural(other, "crate")))
 	}
 	return pkgs, warnings, nil
 }

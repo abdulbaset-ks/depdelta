@@ -80,6 +80,10 @@ func Compute(before, after *lockfile.Lockfile) []Change {
 		sortPackages(c.New)
 		sortPackages(c.Gone)
 		c.Kind = classify(c.From, c.To)
+		if (c.Kind == Upgraded || c.Kind == Downgraded) && (s.before[c.From[0]].Source != "" || s.after[c.To[0]].Source != "") {
+			// A commit or URL is not a version number: neither side is newer.
+			c.Kind = Changed
+		}
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

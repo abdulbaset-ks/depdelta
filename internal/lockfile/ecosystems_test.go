@@ -18,10 +18,9 @@ func TestEcosystemFixtures(t *testing.T) {
 			file: "gemfile/new/Gemfile.lock", eco: RubyGems,
 			want: []string{
 				"actionpack@7.1.3", "actionview@7.1.3", "activesupport@7.1.3", "concurrent-ruby@1.2.3", "crass@1.0.6",
-				"i18n@1.14.1", "loofah@2.22.0", "mini_portile2@2.8.5", "nokogiri@1.16.0", "racc@1.7.3", "rack@3.0.9",
+				"i18n@1.14.1", "internal-auth@4f1c2d9b7e8a6f5d3c2b1a0e9f8d7c6b5a4f3e2d", "loofah@2.22.0", "mini_portile2@2.8.5", "nokogiri@1.16.0", "racc@1.7.3", "rack@3.0.9",
 				"rails-html-sanitizer@1.6.0", "sqlite3@1.7.0",
 			},
-			warnings: []string{"skipped 2 gems from git, local paths or plugin sources"},
 		},
 		{
 			file: "gemfile/old/Gemfile.lock", eco: RubyGems,
@@ -30,10 +29,9 @@ func TestEcosystemFixtures(t *testing.T) {
 		{
 			file: "composer/new/composer.lock", eco: Packagist,
 			want: []string{
-				"guzzlehttp/guzzle@7.8.1", "guzzlehttp/promises@2.0.2", "guzzlehttp/psr7@2.6.2", "laminas/laminas-diactoros@3.3.0",
+				"acme/internal-tools@9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b", "acme/shared@path:../shared", "guzzlehttp/guzzle@7.8.1", "guzzlehttp/promises@2.0.2", "guzzlehttp/psr7@2.6.2", "laminas/laminas-diactoros@3.3.0",
 				"mockery/mockery@1.6.7", "phpunit/phpunit@10.5.5", "symfony/console@v6.4.2", "twig/twig@v3.8.0",
 			},
-			warnings: []string{"skipped 2 packages not installed from a tagged release (branches or local paths)"},
 		},
 		{
 			file: "nuget/new/packages.lock.json", eco: NuGet,
@@ -49,8 +47,7 @@ func TestEcosystemFixtures(t *testing.T) {
 		{
 			// The same tree as the other JavaScript lockfiles, plus an alias.
 			file: "bun/new/bun.lock", eco: Npm,
-			want:     append(append([]string{}, jsTree...), "string-width@4.2.3"),
-			warnings: []string{"skipped 3 entries not installed from the registry"},
+			want: append(append([]string{}, jsTree...), "string-width@4.2.3", "local-config@path:../config", "tiny-utils@5e1f2a3"),
 		},
 		{
 			file: "bun/old/bun.lock", eco: Npm,
@@ -272,10 +269,10 @@ DEPENDENCIES
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lf.Packages) != 1 || lf.Packages[0].Name != "rack" {
+	if len(lf.Packages) != 2 || lf.Packages[1].Name != "rack" || lf.Packages[0].Source != "https://rubygems.org/" || lf.Packages[0].Version != "0.1.0" {
 		t.Errorf("packages: %+v", lf.Packages)
 	}
-	want := []string{"skipped 1 gem from git, local paths or plugin sources", `skipped 2 gems from the gem server "gems.example.com", which is not rubygems.org`}
+	want := []string{`skipped 2 gems from the gem server "gems.example.com", which is not rubygems.org`}
 	if strings.Join(lf.Warnings, "\n") != strings.Join(want, "\n") {
 		t.Errorf("warnings: %q", lf.Warnings)
 	}

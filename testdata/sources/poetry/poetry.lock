@@ -1,0 +1,82 @@
+[[package]]
+name = "requests"
+version = "2.32.3"
+description = ""
+optional = false
+python-versions = ">=3.8"
+files = []
+
+[[package]]
+name = "tool"
+version = "0.4.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "git"
+url = "https://github.com/acme/tool.git"
+reference = "main"
+resolved_reference = "0123456789abcdef0123456789abcdef01234567"
+
+[[package]]
+name = "member"
+version = "0.1.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "directory"
+url = "packages/member"
+
+[[package]]
+name = "outside"
+version = "0.1.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "directory"
+url = "../outside"
+
+[[package]]
+name = "wheel-thing"
+version = "1.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "file"
+url = "dist/wheel_thing-1.0-py3-none-any.whl"
+
+[[package]]
+name = "remote"
+version = "2.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "url"
+url = "https://example.com/remote-2.0.tar.gz"
+
+[[package]]
+name = "private"
+version = "1.0"
+description = ""
+optional = false
+python-versions = "*"
+files = []
+
+[package.source]
+type = "legacy"
+url = "https://pypi.corp.example/simple"
+reference = "corp"

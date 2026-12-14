@@ -3,6 +3,7 @@ package lockfile
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // ---- bun.lock (Bun 1.1.39+ text lockfile) ----
@@ -67,20 +68,38 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		if !ok || version == "" {
 			return nil, nil, fmt.Errorf("package %q: cannot read name and version from %q", key, spec)
 		}
-		if !looksLikeVersion(version) {
-			skipped++ // workspace:, github:, file:, link: or a tarball URL
+		p := Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]}
+		switch {
+		case looksLikeVersion(version):
+		case strings.HasPrefix(version, "workspace:"):
+			continue // a workspace member: the project's own code
+		case strings.HasPrefix(version, "link:"):
+			dir := strings.TrimPrefix(version, "link:")
+			p.Source, p.Version = "path:"+dir, "path:"+dir
+		case isGitRef(version):
+			// The last element is the resolved id: "<owner>-<repo>-<short
+			// commit>" for github:, the commit for git URLs.
+			repo, ref, _ := strings.Cut(version, "#")
+			if commit := bunResolvedCommit(entry); commit != "" {
+				ref = commit
+			}
+			p.Source, p.Version = gitSource(repo, ref)
+		case strings.HasPrefix(version, "file:"), strings.HasPrefix(version, "http://"), strings.HasPrefix(version, "https://"):
+			p.Source, p.Version = sourceFor(version)
+		default:
+			skipped++
 			continue
 		}
 		// bun.lock has no dev marker. A top-level install is dev-only when
 		// workspaces list it only under devDependencies and no package
 		// depends on it, since a runtime package could share the hoisted
 		// copy. Transitive packages are left unknown (false).
-		dev := devDirect[key] && !runtimeDirect[key] && !required[key]
-		pkgs = append(pkgs, Package{Name: name, Version: version, Transitive: direct != nil && !direct[key], Dev: dev})
+		p.Dev = devDirect[key] && !runtimeDirect[key] && !required[key]
+		pkgs = append(pkgs, p)
 	}
 	var warnings []string
 	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s not installed from the registry", plural(skipped, "entry")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s that could not be read", plural(skipped, "entry")))
 	}
 	return pkgs, warnings, nil
 }
@@ -115,6 +134,25 @@ func bunRequired(pkgs map[string][]json.RawMessage) map[string]bool {
 		}
 	}
 	return required
+}
+
+// bunResolvedCommit returns the commit a git entry resolved to, from its
+// last element, or "" when there is none.
+func bunResolvedCommit(entry []json.RawMessage) string {
+	if len(entry) < 3 {
+		return ""
+	}
+	var id string
+	if json.Unmarshal(entry[len(entry)-1], &id) != nil {
+		return ""
+	}
+	if i := strings.LastIndex(id, "-"); i >= 0 {
+		id = id[i+1:]
+	}
+	if !commitRE.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 // stripJSONC turns JSON with comments and trailing commas, as Bun writes

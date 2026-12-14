@@ -20,6 +20,27 @@ All notable changes to this project are documented here. This project follows
   for dev dependencies. The default, `all`, is unchanged.
 - The JSON summary counts introduced vulnerabilities in dev dependencies as
   `dev_introduced_vulns`.
+- Packages installed from a git repository, a download URL, a local archive
+  or a folder outside the repository are now listed instead of skipped, in
+  every lockfile format, with their source as the version (the commit, or
+  else the URL or path). A change that adds or changes one gets the new flag
+  `non-registry`, which `--fail-on`, `fail-on-flags` and SARIF (rule
+  `non-registry`, level warning) understand. Such packages are never looked
+  up by name in OSV, deps.dev, the registries or the typosquat list.
+- npm, Yarn 1 and pnpm entries whose `resolved` URL is not a registry
+  tarball of that package and version are reported as URL dependencies,
+  even when the lockfile also records a version.
+- Folders inside the repository (workspace members, local packages, `go.mod`
+  replacements with a local folder, Composer path repositories) are the
+  project's own code and are not reported.
+- New `sources: allow:` section in `.depdelta.yml` for trusted hosts, paths
+  under a host, and local paths. Allowed sources are still listed but not
+  flagged.
+- Credentials in source URLs (user names, passwords, token parameters) are
+  removed before they reach a report.
+- Composer plugins (`"type": "composer-plugin"`), which run code during
+  `composer install`, get the `install-script` flag when added or when a
+  package becomes one.
 
 ## 0.3.0 - 2026-12-14
 

@@ -22,7 +22,8 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	section := ""
 	inSpecs := false
 	known := false
-	other := 0
+	revision := "" // of a GIT or PLUGIN SOURCE section
+	noRemote := 0
 	private := map[string]int{} // gems from other gem servers, by host
 	var remotes []string        // Bundler 1.x lists several in one GEM section
 	mixed := 0
@@ -35,6 +36,7 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			known = known || gemfileSections[section]
 			inSpecs = false
 			remotes = nil
+			revision = ""
 			continue
 		}
 		if section != "GEM" && section != "GIT" && section != "PATH" && section != "PLUGIN SOURCE" {
@@ -42,6 +44,10 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 		}
 		if r, ok := strings.CutPrefix(raw, "  remote: "); ok {
 			remotes = append(remotes, strings.TrimSpace(r))
+			continue
+		}
+		if r, ok := strings.CutPrefix(raw, "  revision: "); ok {
+			revision = strings.TrimSpace(r)
 			continue
 		}
 		if raw == "  specs:" {
@@ -57,7 +63,24 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			return nil, nil, fmt.Errorf("line %d: cannot read gem name and version from %q", i+1, raw)
 		}
 		if section != "GEM" {
-			other++ // from a git repository, a local path or a plugin source
+			// From a git repository, a local path or a plugin source.
+			if len(remotes) == 0 {
+				noRemote++
+				continue
+			}
+			p := Package{Name: name}
+			switch remote := remotes[0]; {
+			case section == "PATH":
+				p.Source, p.Version = "path:"+remote, "path:"+remote
+			case revision != "" || isGitRef(remote):
+				p.Source, p.Version = gitSource(remote, revision)
+			default:
+				// A plugin source on a gem server: the version tells
+				// one release from another.
+				p.Source, _ = sourceFor(remote)
+				p.Version = version
+			}
+			pkgs = append(pkgs, p)
 			continue
 		}
 		public, host := false, ""
@@ -89,8 +112,8 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 		return nil, nil, fmt.Errorf("not a Gemfile.lock: no GEM, DEPENDENCIES or other Bundler section")
 	}
 	var warnings []string
-	if other > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from git, local paths or plugin sources", plural(other, "gem")))
+	if noRemote > 0 {
+		warnings = append(warnings, fmt.Sprintf("skipped %s from a GIT, PATH or PLUGIN SOURCE section without a remote", plural(noRemote, "gem")))
 	}
 	if mixed > 0 {
 		warnings = append(warnings, fmt.Sprintf("%s come from a section that lists rubygems.org and other gem servers; they were checked as rubygems.org gems, which may be wrong for private ones", plural(mixed, "gem")))

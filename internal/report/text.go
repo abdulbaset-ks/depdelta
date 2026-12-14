@@ -117,6 +117,9 @@ func writeTextChange(b *strings.Builder, c analyze.Change, d Data, o TextOptions
 			}
 		}
 	}
+	if c.SourcesAllowed {
+		fmt.Fprintf(b, "%s%s%s (%s)%s\n", indent, p.dim, sourceNote(c), allowedNote(c), p.reset)
+	}
 	if len(c.Remaining) > 0 {
 		if o.Verbose {
 			for _, v := range c.Remaining {

@@ -16,6 +16,9 @@ func FuzzParse(f *testing.F) {
 		"uv/new/uv.lock", "gomod/new/go.mod", "cargo/new/Cargo.lock",
 		"gemfile/new/Gemfile.lock", "composer/old/composer.lock", "nuget/new/packages.lock.json",
 		"bun/new/bun.lock", "gradle/new/gradle.lockfile",
+		"sources/npm/package-lock.json", "sources/yarn-classic/yarn.lock", "sources/yarn-berry/yarn.lock",
+		"sources/pnpm/pnpm-lock.yaml", "sources/requirements/requirements.txt", "sources/poetry/poetry.lock",
+		"sources/uv/uv.lock", "sources/gemfile/Gemfile.lock", "sources/composer/composer.lock",
 	}
 	formats := Formats()
 	for _, s := range seeds {
@@ -39,6 +42,14 @@ func FuzzParse(f *testing.F) {
 		lf, err := Parse("x", format, data)
 		if err == nil && lf == nil {
 			t.Fatal("nil lockfile without error")
+		}
+		if err != nil {
+			return
+		}
+		for _, p := range lf.Packages {
+			if p.Name == "" || p.Version == "" || unsafeText(p.Source) {
+				t.Fatalf("bad package %+v", p)
+			}
 		}
 	})
 }

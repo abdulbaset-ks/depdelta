@@ -1,0 +1,29 @@
+{
+    "packages": [
+        {
+            "name": "acme/installer",
+            "version": "1.2.0",
+            "type": "composer-plugin",
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/acme/installer/zipball/abc", "reference": "abc"}
+        },
+        {
+            "name": "acme/branch",
+            "version": "dev-main",
+            "type": "library",
+            "source": {"type": "git", "url": "https://github.com/acme/branch.git", "reference": "0123456789abcdef0123456789abcdef01234567"}
+        },
+        {
+            "name": "acme/monorepo-lib",
+            "version": "1.0.0",
+            "type": "library",
+            "dist": {"type": "path", "url": "packages/lib", "reference": "abc"}
+        },
+        {
+            "name": "symfony/console",
+            "version": "v6.4.2",
+            "type": "library",
+            "dist": {"type": "zip", "url": "https://api.github.com/repos/symfony/console/zipball/abc", "reference": "abc"}
+        }
+    ],
+    "packages-dev": []
+}

@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "tool": {
+    "name": "depdelta",
+    "version": "v0.0.0-test"
+  },
+  "summary": {
+    "files": 1,
+    "changes": 4,
+    "by_kind": {
+      "added": 3,
+      "changed": 1
+    },
+    "introduced_vulns_by_severity": {},
+    "introduced_vulns": 0,
+    "resolved_vulns": 0,
+    "remaining_vulns": 0,
+    "flagged_changes": 3,
+    "by_flag": {
+      "install-script": 1,
+      "non-registry": 3
+    }
+  },
+  "failed": true,
+  "violations": [
+    "package-lock.json: gitdep is flagged non-registry",
+    "package-lock.json: evil is flagged non-registry",
+    "package-lock.json: vendored is flagged non-registry"
+  ],
+  "files": [
+    {
+      "path": "package-lock.json",
+      "format": "package-lock.json",
+      "ecosystem": "npm",
+      "changes": [
+        {
+          "name": "gitdep",
+          "kind": "changed",
+          "from": [
+            "1.2.0"
+          ],
+          "to": [
+            "0123456789abcdef0123456789abcdef01234567"
+          ],
+          "sources": [
+            "git+https://github.com/acme/gitdep.git#0123456789abcdef0123456789abcdef01234567"
+          ],
+          "host": "github.com",
+          "flags": [
+            "non-registry",
+            "install-script"
+          ]
+        },
+        {
+          "name": "evil",
+          "kind": "added",
+          "to": [
+            "https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team"
+          ],
+          "sources": [
+            "https://evil.example/x.tgz?a=[click](https://phish.example)<img src=x>@team"
+          ],
+          "host": "evil.example",
+          "flags": [
+            "non-registry"
+          ]
+        },
+        {
+          "name": "vendored",
+          "kind": "added",
+          "to": [
+            "file:vendor/vendored-2.0.0.tgz"
+          ],
+          "sources": [
+            "file:vendor/vendored-2.0.0.tgz"
+          ],
+          "flags": [
+            "non-registry"
+          ]
+        },
+        {
+          "name": "ours",
+          "kind": "added",
+          "to": [
+            "0123456789abcdef0123456789abcdef01234567"
+          ],
+          "sources": [
+            "git+https://github.com/our-org/ours.git#0123456789abcdef0123456789abcdef01234567"
+          ],
+          "host": "github.com",
+          "sources_allowed": true
+        }
+      ]
+    }
+  ],
+  "vulns_checked": true,
+  "metadata_checked": true,
+  "code_inspected": true
+}

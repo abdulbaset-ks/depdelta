@@ -35,20 +35,39 @@ func parseRequirements(data []byte) ([]Package, []string, error) {
 		if l == "" {
 			continue
 		}
+		if target, ok := editableTarget(l); ok {
+			if p, ok := pipDirect("", target); ok {
+				pkgs = append(pkgs, p)
+			} else {
+				other++
+			}
+			continue
+		}
 		if strings.HasPrefix(l, "-") {
-			if hasAnyPrefix(l, "-r", "--requirement", "-c", "--constraint", "-e", "--editable") {
+			if hasAnyPrefix(l, "-r", "--requirement", "-c", "--constraint") {
 				other++
 			}
 			continue // pip options such as --index-url
 		}
-		if i := strings.Index(l, ";"); i >= 0 {
-			l = l[:i] // environment marker
-		}
 		if i := strings.Index(l, " --"); i >= 0 {
 			l = l[:i] // per-requirement options such as --hash
 		}
-		if strings.Contains(l, "://") || strings.Contains(l, " @ ") {
-			other++ // direct URL reference
+		if i := strings.Index(l, ";"); i >= 0 && !strings.Contains(l, "://") {
+			l = l[:i] // environment marker
+		} else if i := strings.Index(l, " ;"); i >= 0 {
+			l = l[:i] // a marker after a URL must follow a space
+		}
+		l = strings.TrimSpace(l)
+		if name, ref, ok := strings.Cut(l, "@"); ok && strings.Contains(ref, ":") || strings.Contains(l, "://") || hasAnyPrefix(l, ".", "/") {
+			// A direct reference: "name @ URL", a bare URL or a local path.
+			if !ok || strings.Contains(name, "://") || hasAnyPrefix(l, ".", "/") {
+				name, ref = "", l
+			}
+			if p, ok := pipDirect(strings.TrimSpace(name), strings.TrimSpace(ref)); ok {
+				pkgs = append(pkgs, p)
+			} else {
+				other++
+			}
 			continue
 		}
 		l = strings.Join(strings.Fields(l), "")
@@ -64,9 +83,90 @@ func parseRequirements(data []byte) ([]Package, []string, error) {
 		warnings = append(warnings, fmt.Sprintf("skipped %s without an exact == pin", plural(unpinned, "requirement")))
 	}
 	if other > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s (includes, editable installs or direct URLs)", plural(other, "line")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s (includes, or references without a package name)", plural(other, "line")))
 	}
 	return pkgs, warnings, nil
+}
+
+// editableTarget returns what an editable install line (-e, --editable)
+// points at.
+func editableTarget(l string) (string, bool) {
+	for _, opt := range []string{"--editable=", "--editable ", "-e ", "-e"} {
+		if rest, ok := strings.CutPrefix(l, opt); ok {
+			if i := strings.Index(rest, " --"); i >= 0 {
+				rest = rest[:i]
+			}
+			return strings.TrimSpace(rest), strings.TrimSpace(rest) != ""
+		}
+	}
+	return "", false
+}
+
+// pipDirect reads a direct reference: a VCS URL ("git+https://host/x.git@<rev>"),
+// an archive URL or a local path. Without a name ("name @ URL"), the name
+// comes from "#egg=name", or from an archive's file name.
+func pipDirect(name, ref string) (Package, bool) {
+	ref, frag, _ := strings.Cut(ref, "#")
+	for _, kv := range strings.Split(frag, "&") {
+		if egg, ok := strings.CutPrefix(kv, "egg="); ok && name == "" {
+			name = egg
+		}
+	}
+	if i := strings.Index(name, "["); i >= 0 {
+		name = name[:i] // extras
+	}
+	var p Package
+	switch {
+	case hasAnyPrefix(ref, "git+", "hg+", "svn+", "bzr+"):
+		// The revision follows the last "@" in the path: url@rev.
+		repo, rev := ref, ""
+		if scheme := strings.Index(ref, "://"); scheme >= 0 {
+			if at := strings.LastIndex(ref, "@"); at > scheme+3 && !strings.Contains(ref[at:], "/") {
+				repo, rev = ref[:at], ref[at+1:]
+			}
+		}
+		if !strings.HasPrefix(ref, "git+") {
+			repo = "git+" + repo // the same description for every VCS
+		}
+		p.Source, p.Version = gitSource(repo, rev)
+	case hasAnyPrefix(ref, "http://", "https://"):
+		p.Source, p.Version = urlSource(ref)
+	default:
+		p.Source, p.Version = localSource(ref)
+	}
+	if name == "" {
+		name = archiveName(SourcePath(p.Source))
+	}
+	if name == "" && IsLocalSource(p.Source) {
+		// "-e ." and the like: the project itself, which is dropped as
+		// the project's own code unless the folder is outside.
+		name = p.Source
+	}
+	if name == "" {
+		return Package{}, false
+	}
+	p.Name = normalizePyPI(name)
+	return p, true
+}
+
+// archiveName guesses the project name of a reference without one: the
+// part before the version of a wheel or sdist file name
+// (name-1.0-py3-none-any.whl, name-1.0.tar.gz), or else the last segment
+// of the path, the folder a local project is in. It returns "" when there
+// is nothing to go on.
+func archiveName(p string) string {
+	p = strings.TrimRight(p, "/\\")
+	if i := strings.LastIndexAny(p, "/\\"); i >= 0 {
+		p = p[i+1:]
+	}
+	if p == "" || p == "." || p == ".." {
+		return ""
+	}
+	if !isArchive(p) {
+		return p
+	}
+	name, _, _ := strings.Cut(p, "-")
+	return name
 }
 
 // stripComment removes a "#" comment that starts a line or follows whitespace.
@@ -95,24 +195,41 @@ func parsePipfile(data []byte) ([]Package, []string, error) {
 		}
 		var deps map[string]struct {
 			Version string `json:"version"`
+			Git     string `json:"git"`
+			Ref     string `json:"ref"`
+			Path    string `json:"path"`
+			File    string `json:"file"`
 		}
 		if err := json.Unmarshal(raw, &deps); err != nil {
 			return nil, nil, fmt.Errorf("invalid %q section: %w", section, err)
 		}
 		for name, d := range deps {
-			v, ok := strings.CutPrefix(d.Version, "==")
-			if !ok || v == "" {
-				skipped++
-				continue
+			p := Package{Name: normalizePyPI(name), Dev: section == "develop"}
+			switch {
+			case d.Git != "":
+				p.Source, p.Version = gitSource(d.Git, d.Ref)
+			case d.File != "" && hasAnyPrefix(d.File, "http://", "https://"):
+				p.Source, p.Version = urlSource(d.File)
+			case d.File != "":
+				p.Source, p.Version = localSource(d.File)
+			case d.Path != "":
+				p.Source, p.Version = localSource(d.Path)
+			default:
+				v, ok := strings.CutPrefix(d.Version, "==")
+				if !ok || v == "" {
+					skipped++
+					continue
+				}
+				p.Version = strings.TrimPrefix(v, "=")
 			}
 			// "develop" holds the [dev-packages]; one also in "default" is
 			// needed at runtime, which dedupe settles.
-			pkgs = append(pkgs, Package{Name: normalizePyPI(name), Version: strings.TrimPrefix(v, "="), Dev: section == "develop"})
+			pkgs = append(pkgs, p)
 		}
 	}
 	var warnings []string
 	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s without a pinned version (git, path or editable)", plural(skipped, "package")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s without a pinned version", plural(skipped, "package")))
 	}
 	return pkgs, warnings, nil
 }
@@ -129,7 +246,10 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 			Category string   `toml:"category"`
 			Groups   []string `toml:"groups"`
 			Source   struct {
-				Type string `toml:"type"`
+				Type              string `toml:"type"`
+				URL               string `toml:"url"`
+				Reference         string `toml:"reference"`
+				ResolvedReference string `toml:"resolved_reference"`
 			} `toml:"source"`
 		} `toml:"package"`
 	}
@@ -139,16 +259,35 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	skipped := 0
 	for _, p := range lock.Package {
-		switch p.Source.Type {
+		pkg := Package{Name: normalizePyPI(p.Name), Version: p.Version, Dev: poetryDev(p.Category, p.Groups)}
+		src := p.Source
+		switch src.Type {
 		case "", "legacy":
-			pkgs = append(pkgs, Package{Name: normalizePyPI(p.Name), Version: p.Version, Dev: poetryDev(p.Category, p.Groups)})
-		default: // directory, file, url or git
+		case "git":
+			ref := src.ResolvedReference
+			if ref == "" {
+				ref = src.Reference
+			}
+			pkg.Source, pkg.Version = gitSource(src.URL, ref)
+		case "url":
+			pkg.Source, pkg.Version = urlSource(src.URL)
+		case "file":
+			pkg.Source, pkg.Version = "file:"+src.URL, "file:"+src.URL
+		case "directory":
+			pkg.Source, pkg.Version = "path:"+src.URL, "path:"+src.URL
+		default:
 			skipped++
+			continue
 		}
+		if pkg.Version == "" {
+			skipped++
+			continue
+		}
+		pkgs = append(pkgs, pkg)
 	}
 	var warnings []string
 	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s not installed from a package index", plural(skipped, "package")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s from an unknown kind of source", plural(skipped, "package")))
 	}
 	return pkgs, warnings, nil
 }
@@ -219,19 +358,41 @@ func parseUv(data []byte) ([]Package, []string, error) {
 				}
 			}
 		}
-		if _, ok := p.Source["registry"]; !ok || p.Version == "" {
-			if !hasAnyKey(p.Source, "virtual", "editable", "directory", "path") {
-				skipped++ // git or URL source; local projects are not counted
+		pkg := Package{Name: normalizePyPI(p.Name), Version: p.Version}
+		str := func(key string) string { s, _ := p.Source[key].(string); return s }
+		switch {
+		case hasAnyKey(p.Source, "registry"):
+			if p.Version == "" {
+				skipped++
+				continue
 			}
+		case hasAnyKey(p.Source, "virtual"):
+			continue // the project itself
+		case str("git") != "":
+			// https://github.com/x/y?rev=main#<commit>
+			repo, commit, _ := strings.Cut(str("git"), "#")
+			pkg.Source, pkg.Version = gitSource(repo, commit)
+		case str("url") != "":
+			pkg.Source, pkg.Version = urlSource(str("url"))
+		case str("path") != "":
+			pkg.Source, pkg.Version = "file:"+str("path"), "file:"+str("path")
+		case str("directory") != "":
+			pkg.Source, pkg.Version = "path:"+str("directory"), "path:"+str("directory")
+		case str("editable") != "":
+			// Workspace members are editable folders inside the
+			// repository, dropped later as the project's own code.
+			pkg.Source, pkg.Version = "path:"+str("editable"), "path:"+str("editable")
+		default:
+			skipped++
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: normalizePyPI(p.Name), Version: p.Version})
+		pkgs = append(pkgs, pkg)
 	}
 	markTransitive(pkgs, direct)
 	markUvDev(pkgs, lock.Package)
 	var warnings []string
 	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s installed from git or a URL", plural(skipped, "package")))
+		warnings = append(warnings, fmt.Sprintf("skipped %s from an unknown kind of source", plural(skipped, "package")))
 	}
 	return pkgs, warnings, nil
 }
