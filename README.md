@@ -29,6 +29,10 @@ answers the questions a reviewer should ask:
 
 It works on your machine, in CI, and as a GitHub Action that comments on pull requests.
 
+<p align="center">
+  <img src="docs/images/pr-comment.png" width="720" alt="depdelta's pull request comment: a new package adds a high-severity vulnerability, with the upgrade command that fixes it, and a package installed from git instead of the registry">
+</p>
+
 ```console
 $ depdelta --base main
 web/yarn.lock (npm): 3 added, 2 upgraded, 1 removed
@@ -294,8 +298,6 @@ jobs:
         with:
           fail-on: high,malicious-code
 ```
-
-<img src="docs/pr-comment.png" alt="A depdelta pull request comment listing a new high-severity vulnerability in semver 7.5.1 and a moderate one in time 0.3.36, followed by tables of every dependency change per lockfile" width="720">
 
 The action compares the pull request with its base branch, posts the report as
 a comment (and updates that same comment on every push), and adds it to the
