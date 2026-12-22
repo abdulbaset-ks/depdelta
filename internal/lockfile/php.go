@@ -34,7 +34,7 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 		PackagesDev []composerPkg `json:"packages-dev"`
 	}
 	if err := json.Unmarshal(data, &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid composer.lock JSON: %w", err)
+		return nil, nil, invalid("composer.lock JSON", data, err)
 	}
 	// Composer has written notification-url since 2012; a lockfile without
 	// it anywhere is hand-written or very old.

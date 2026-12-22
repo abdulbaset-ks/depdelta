@@ -1,8 +1,6 @@
 package lockfile
 
 import (
-	"fmt"
-
 	"golang.org/x/mod/modfile"
 )
 
@@ -12,7 +10,7 @@ import (
 func parseGoMod(data []byte) ([]Package, []string, error) {
 	f, err := modfile.Parse("go.mod", data, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("invalid go.mod: %w", err)
+		return nil, nil, invalid("go.mod", data, err)
 	}
 	var pkgs []Package
 	for _, r := range f.Require {

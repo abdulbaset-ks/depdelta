@@ -3,12 +3,20 @@
 package lockfile
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
+	"golang.org/x/mod/modfile"
+	"gopkg.in/yaml.v3"
 )
 
 // Ecosystem names follow the OSV schema (https://ossf.github.io/osv-schema/).
@@ -205,6 +213,51 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	lf.Packages = dedupe(pkgs, p.ecosystem)
 	lf.Warnings = append(warnings, unsafe...)
 	return lf, nil
+}
+
+// invalid says that a file could not be decoded, and at which line. It
+// leaves out the decoder's own message, because decoders quote the text they
+// stumble over: the file may not be a lockfile at all, and errors end up in
+// public pull request comments and logs.
+func invalid(what string, data []byte, err error) error {
+	return fmt.Errorf("invalid %s%s", what, atLine(data, err))
+}
+
+var yamlLine = regexp.MustCompile(`\bline (\d+)`)
+
+// atLine renders the position a decoding error carries as " at line N", or
+// "" when it has none. JSON errors hold an offset into data.
+func atLine(data []byte, err error) string {
+	offset := int64(-1)
+	var (
+		syntax  *json.SyntaxError
+		typ     *json.UnmarshalTypeError
+		tomlErr toml.ParseError
+		modErr  modfile.ErrorList
+		yamlErr *yaml.TypeError
+	)
+	line := 0
+	switch {
+	case errors.As(err, &syntax):
+		offset = syntax.Offset
+	case errors.As(err, &typ):
+		offset = typ.Offset
+	case errors.As(err, &tomlErr):
+		line = tomlErr.Position.Line
+	case errors.As(err, &modErr) && len(modErr) > 0:
+		line = modErr[0].Pos.Line
+	case errors.As(err, &yamlErr), strings.HasPrefix(err.Error(), "yaml: "):
+		if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+			line, _ = strconv.Atoi(m[1])
+		}
+	}
+	if offset >= 0 && offset <= int64(len(data)) {
+		line = bytes.Count(data[:offset], []byte("\n")) + 1
+	}
+	if line <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" at line %d", line)
 }
 
 // dropUnsafe removes packages whose name or version holds control or

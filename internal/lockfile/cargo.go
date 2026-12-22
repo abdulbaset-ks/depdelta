@@ -18,7 +18,7 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 		} `toml:"package"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid Cargo.lock: %w", err)
+		return nil, nil, invalid("Cargo.lock", data, err)
 	}
 	var pkgs []Package
 	var direct map[string]bool

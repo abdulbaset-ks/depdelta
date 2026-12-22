@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -25,7 +26,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		} `json:"workspaces"`
 	}
 	if err := json.Unmarshal(stripJSONC(data), &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid bun.lock: %w", err)
+		return nil, nil, invalid("bun.lock", data, err)
 	}
 	if lock.LockfileVersion == nil {
 		return nil, nil, fmt.Errorf("not a bun.lock: no lockfileVersion")
@@ -61,12 +62,12 @@ func parseBun(data []byte) ([]Package, []string, error) {
 	for key, entry := range lock.Packages {
 		var spec string
 		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
-			return nil, nil, fmt.Errorf("package %q: expected [\"name@version\", ...]", key)
+			return nil, nil, errors.New("a package entry is not of the form [\"name@version\", ...]")
 		}
 		// The first element names the real package, also for aliases.
 		name, version, ok := splitNpmSpec(spec)
 		if !ok || version == "" {
-			return nil, nil, fmt.Errorf("package %q: cannot read name and version from %q", key, spec)
+			return nil, nil, errors.New("cannot read name and version of a package entry")
 		}
 		p := Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]}
 		switch {

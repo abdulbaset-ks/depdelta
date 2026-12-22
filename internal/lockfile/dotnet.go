@@ -19,7 +19,7 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 		Dependencies map[string]map[string]nugetDep `json:"dependencies"`
 	}
 	if err := json.Unmarshal(data, &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid packages.lock.json: %w", err)
+		return nil, nil, invalid("packages.lock.json", data, err)
 	}
 	if lock.Version == 0 && lock.Dependencies == nil {
 		return nil, nil, fmt.Errorf("not a NuGet packages.lock.json: no version or dependencies")

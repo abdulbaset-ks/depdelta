@@ -60,7 +60,7 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 		}
 		name, version, ok := parseGemSpec(strings.TrimSpace(raw))
 		if !ok {
-			return nil, nil, fmt.Errorf("line %d: cannot read gem name and version from %q", i+1, raw)
+			return nil, nil, fmt.Errorf("line %d: cannot read gem name and version", i+1)
 		}
 		if section != "GEM" {
 			// From a git repository, a local path or a plugin source.

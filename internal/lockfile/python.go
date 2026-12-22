@@ -17,17 +17,17 @@ func parseRequirements(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	unpinned, other := 0, 0
 	var logical []string
-	cur := ""
+	var cur strings.Builder // a line continued so far
 	for _, l := range lines(data) {
-		if strings.HasSuffix(l, `\`) {
-			cur += strings.TrimSuffix(l, `\`) + " "
+		if head, ok := strings.CutSuffix(l, `\`); ok {
+			cur.WriteString(head + " ")
 			continue
 		}
-		logical = append(logical, cur+l)
-		cur = ""
+		logical = append(logical, cur.String()+l)
+		cur.Reset()
 	}
-	if cur != "" {
-		logical = append(logical, cur)
+	if cur.Len() > 0 {
+		logical = append(logical, cur.String())
 	}
 	for _, l := range logical {
 		l = stripComment(l)
@@ -184,7 +184,7 @@ func stripComment(l string) string {
 func parsePipfile(data []byte) ([]Package, []string, error) {
 	var lock map[string]json.RawMessage
 	if err := json.Unmarshal(data, &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid Pipfile.lock JSON: %w", err)
+		return nil, nil, invalid("Pipfile.lock JSON", data, err)
 	}
 	var pkgs []Package
 	skipped := 0
@@ -201,7 +201,7 @@ func parsePipfile(data []byte) ([]Package, []string, error) {
 			File    string `json:"file"`
 		}
 		if err := json.Unmarshal(raw, &deps); err != nil {
-			return nil, nil, fmt.Errorf("invalid %q section: %w", section, err)
+			return nil, nil, invalid(section+" section", nil, err)
 		}
 		for name, d := range deps {
 			p := Package{Name: normalizePyPI(name), Dev: section == "develop"}
@@ -254,7 +254,7 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 		} `toml:"package"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid poetry.lock: %w", err)
+		return nil, nil, invalid("poetry.lock", data, err)
 	}
 	var pkgs []Package
 	skipped := 0
@@ -335,7 +335,7 @@ func parseUv(data []byte) ([]Package, []string, error) {
 		Package []uvPackage `toml:"package"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid uv.lock: %w", err)
+		return nil, nil, invalid("uv.lock", data, err)
 	}
 	var pkgs []Package
 	var direct map[string]bool
