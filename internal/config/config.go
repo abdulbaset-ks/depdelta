@@ -72,6 +72,20 @@ func Find(dir string) (string, error) {
 	return found[0], nil
 }
 
+// Error is a config that cannot be understood.
+type Error struct {
+	Name string // how the file is called in messages
+	Line int    // 0 when Msg says it, or it is not known
+	Msg  string // may quote the file
+}
+
+func (e *Error) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("%s:%d: %s", e.Name, e.Line, e.Msg)
+	}
+	return e.Name + ": " + e.Msg
+}
+
 // Load reads and parses a config file. name is how the file is called in
 // error messages.
 func Load(path, name string) (*Config, error) {
@@ -89,7 +103,7 @@ func Parse(name string, data []byte) (*Config, error) {
 	var doc yaml.Node
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: %s", name, strings.TrimPrefix(err.Error(), "yaml: "))
+		return nil, &Error{Name: name, Msg: strings.TrimPrefix(err.Error(), "yaml: ")}
 	}
 	// Only the first document is used, so another non-empty one after a
 	// "---" would be silently ignored.
@@ -100,10 +114,10 @@ func Parse(name string, data []byte) (*Config, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s: %s", name, strings.TrimPrefix(err.Error(), "yaml: "))
+			return nil, &Error{Name: name, Msg: strings.TrimPrefix(err.Error(), "yaml: ")}
 		}
 		if !emptyDoc(&extra) {
-			return nil, fmt.Errorf("%s:%d: a second YAML document (after \"---\") would be ignored; keep the whole config in one", name, extra.Content[0].Line)
+			return nil, &Error{name, extra.Content[0].Line, "a second YAML document (after \"---\") would be ignored; keep the whole config in one"}
 		}
 	}
 	if emptyDoc(&doc) {
@@ -192,7 +206,7 @@ func Parse(name string, data []byte) (*Config, error) {
 		return nil, err
 	}
 	if slices.Contains(c.FailOnFlags, string(analyze.FlagLicenseDenied)) && c.Licenses.Empty() {
-		return nil, fmt.Errorf("%s: fail-on-flags has license-denied but there is no licenses section to deny anything", name)
+		return nil, &Error{Name: name, Msg: "fail-on-flags has license-denied but there is no licenses section to deny anything"}
 	}
 	return c, nil
 }
@@ -262,7 +276,7 @@ func (e Ignore) subject() string {
 type parser struct{ name string }
 
 func (p parser) errorf(n *yaml.Node, format string, args ...any) error {
-	return fmt.Errorf("%s:%d: %s", p.name, n.Line, fmt.Sprintf(format, args...))
+	return &Error{p.name, n.Line, fmt.Sprintf(format, args...)}
 }
 
 // mapping calls the handler for each key and rejects unknown or repeated keys.

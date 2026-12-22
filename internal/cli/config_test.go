@@ -155,16 +155,17 @@ func TestConfigErrors(t *testing.T) {
 func TestConfigEditedByTheChange(t *testing.T) {
 	dir := newRepo(t)
 	git(t, dir, "checkout", "-q", "main")
-	write(t, filepath.Join(dir, ".depdelta.yml"), []byte("fail-on-flags: [major]\n"))
+	write(t, filepath.Join(dir, ".depdelta.yml"), []byte("fail-on-flags: [non-registry]\n"))
 	git(t, dir, "add", "-A")
 	git(t, dir, "commit", "-q", "-m", "policy")
 	git(t, dir, "checkout", "-q", "feature")
 	git(t, dir, "merge", "-q", "--no-edit", "main")
 
-	// The work tree's edit is reported.
+	// The work tree's edit is reported, and does not switch the flag off.
 	write(t, filepath.Join(dir, ".depdelta.yml"), []byte("fail-on-flags: []\n"))
 	r := runCLI(t, dir, "--base", "main", "--offline")
-	if r.code != ExitOK || !strings.Contains(r.stdout, "this change edits .depdelta.yml, and the edited policy was used") {
+	if r.code != ExitFailed || !strings.Contains(r.stdout, "this change edits .depdelta.yml. New rules that loosen the check take effect only after they are merged") ||
+		!strings.Contains(r.stdout, "Not in effect yet: the shorter fail-on-flags") {
 		t.Errorf("edit: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 	// Deleting it is reported too.
@@ -178,7 +179,7 @@ func TestConfigEditedByTheChange(t *testing.T) {
 	// Unchanged: no note.
 	git(t, dir, "checkout", "-q", "--", ".depdelta.yml")
 	r = runCLI(t, dir, "--base", "main", "--offline", "-f", "json")
-	if strings.Contains(r.stdout, "this change") || r.code != ExitOK {
+	if strings.Contains(r.stdout, "this change") || r.code != ExitFailed {
 		t.Errorf("unchanged: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
 }

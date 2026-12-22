@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -108,6 +109,53 @@ func (r *Repo) Show(ctx context.Context, commit, path string) (data []byte, exis
 		return nil, false, err
 	}
 	return data, true, nil
+}
+
+// ShowFollow is Show for a path that may be a symbolic link to a file in the
+// same commit. It fails with ErrNotRegular for a link that cannot be followed
+// inside the commit.
+func (r *Repo) ShowFollow(ctx context.Context, commit, file string) (data []byte, exists bool, err error) {
+	name := file
+	bad := fmt.Errorf("%s at %.12s %w", name, commit, ErrNotRegular)
+	for range 5 {
+		// A folder on the way that is a link would make the file look missing.
+		for i, c := range file {
+			if c == '/' {
+				if mode, err := r.mode(ctx, commit, file[:i]); err != nil || mode == modeLink {
+					return nil, true, errors.Join(err, bad)
+				}
+			}
+		}
+		mode, err := r.mode(ctx, commit, file)
+		switch {
+		case err != nil:
+			return nil, false, err
+		case mode == "" && file == name:
+			return nil, false, nil
+		case strings.HasPrefix(mode, "100"):
+			return r.Show(ctx, commit, file)
+		case mode != modeLink:
+			return nil, true, bad
+		}
+		target, _, err := r.Show(ctx, commit, file)
+		if err != nil {
+			return nil, true, err
+		}
+		to := filepath.ToSlash(string(target))
+		if file = path.Join(path.Dir(file), to); path.IsAbs(to) || file == ".." || strings.HasPrefix(file, "../") {
+			return nil, true, bad
+		}
+	}
+	return nil, true, bad
+}
+
+const modeLink = "120000"
+
+// mode is the git file mode of a path in a commit, or "" when it is missing.
+func (r *Repo) mode(ctx context.Context, commit, file string) (string, error) {
+	out, err := r.git(ctx, "ls-tree", "-z", commit, "--", file)
+	mode, _, _ := strings.Cut(string(out), " ")
+	return mode, err
 }
 
 // Changed lists files (relative to the root, forward slashes) that differ

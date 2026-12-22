@@ -187,29 +187,29 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	default:
 		return 0, fmt.Errorf("unknown --color %q (use auto, always or never)", o.color)
 	}
-	cfg, err := loadConfig(ctx, o, env)
+	cfg, err := loadRules(ctx, o, env)
 	if err != nil {
 		return 0, err
 	}
 	// source names where the policy came from, for error messages.
 	source := "--fail-on"
-	if cfg != nil && !o.failOnSet {
-		o.failOn = cfg.FailOnValue()
-		source = "fail-on in " + cfg.Path + " (override with --fail-on)"
+	if cfg.path != "" && !o.failOnSet {
+		o.failOn = cfg.failOn
+		source = "fail-on in " + cfg.path + " (override with --fail-on)"
 	}
 	policy, err := analyze.ParsePolicy(o.failOn)
 	if err != nil {
 		return 0, err
 	}
 	scopeFromFile := ""
-	if cfg != nil && !o.scopeSet && cfg.VulnerabilityScope != "" {
-		o.scope = cfg.VulnerabilityScope
-		scopeFromFile = cfg.Path
+	if !o.scopeSet && cfg.scope != "" {
+		o.scope = cfg.scope
+		scopeFromFile = cfg.path
 	}
 	if policy.RuntimeOnly, err = analyze.ParseScope(o.scope); err != nil {
 		return 0, fmt.Errorf("--vulnerability-scope: %w", err)
 	}
-	if slices.Contains(policy.Flags, analyze.FlagLicenseDenied) && (cfg == nil || cfg.Licenses.Empty()) {
+	if slices.Contains(policy.Flags, analyze.FlagLicenseDenied) && len(cfg.licenses) == 0 {
 		return 0, fmt.Errorf("%s: license-denied needs a licenses section in .depdelta.yml to deny anything", source)
 	}
 	if o.sarif == "-" {
@@ -256,11 +256,11 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// A change that edits the config also edits the policy that judges it.
-	// Say so, so a reviewer looks at that edit too.
+	// A change that edits the config may edit the policy that judges it. Say
+	// so, so a reviewer looks at that edit too.
 	var configNotes []string
 	if in.baseCommit != "" {
-		configNotes = configChanges(ctx, o, env, in.baseCommit)
+		configNotes = configChanges(ctx, o, env, in.baseCommit, cfg)
 	}
 
 	opts := analyze.Options{MinAge: minAge, Now: env.Now}
@@ -287,10 +287,12 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	res.Notes = append(in.notes, res.Notes...)
 	res.Unread = in.unread
 	res.ConfigChanges = configNotes
-	if cfg != nil {
-		res.ApplyLicensePolicy(cfg.Licenses)
-		res.ApplySourcePolicy(cfg.Sources)
-		ignores, expired := cfg.ActiveIgnores(env.Now())
+	for _, p := range cfg.licenses {
+		res.ApplyLicensePolicy(p)
+	}
+	res.ApplySourcePolicy(cfg.sources)
+	if cfg.ignores != nil {
+		ignores, expired := cfg.ignores.ActiveIgnores(env.Now())
 		res.Notes = append(res.Notes, expired...)
 		res.ApplyIgnores(ignores)
 	}
@@ -298,8 +300,8 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 
 	data := report.Data{Result: res, Violations: violations, Policy: o.failOn, MinAge: minAge, Now: env.Now(),
 		RuntimeOnly: policy.RuntimeOnly && policy.VulnGate, ScopeFile: scopeFromFile}
-	if cfg != nil && !o.failOnSet {
-		data.PolicyFile = cfg.Path
+	if !o.failOnSet {
+		data.PolicyFile = cfg.path
 	}
 	var out io.Writer = env.Stdout
 	var file *os.File

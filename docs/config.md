@@ -42,7 +42,8 @@ Every key is optional. An empty file is valid and changes nothing.
 The lowest severity of a vulnerability *introduced* by the change that makes
 depdelta exit with status 1: `any`, `low`, `moderate`, `high` or `critical`,
 or `none` (the default). These are the severities of the `--fail-on` flag;
-vulnerabilities whose severity is unknown also fail, as with the flag.
+vulnerabilities whose severity is unknown also fail, as with the flag. A
+changed lockfile that cannot be parsed fails any policy.
 
 ```yaml
 fail-on: high
@@ -65,7 +66,9 @@ exception is a version the registry does not know, such as a private package.
 Add `not-inspected` to fail on those too.
 
 `license-denied` needs a `licenses` section, since without one nothing is
-ever denied.
+ever denied. `recent`, `deprecated` and `license-changed` need package
+metadata, so with `--offline` or `--no-metadata` they are an error, as is
+`recent` with `--min-age 0`.
 
 ### `vulnerability-scope`
 
@@ -243,7 +246,8 @@ depdelta --base main --fail-on critical,malicious-code
 depdelta --base main --vulnerability-scope all  # count dev dependencies too
 ```
 
-`licenses` and `ignore` have no flags and always apply when the file is read.
+`licenses`, `sources` and `ignore` have no flags and always apply when the
+file is read, except as described [below](#pull-requests-that-change-the-config).
 
 In the GitHub Action, leave the `fail-on` and `vulnerability-scope` inputs
 empty to use the file; set them to override the file.
@@ -261,14 +265,51 @@ depdelta: .depdelta.yml:7: the ignore entry for GHSA-c2qf-rxjj-qqgw needs a reas
 depdelta: .depdelta.yml:9: expires "31/03/2027" is not a date like 2027-01-31
 ```
 
-## Reviewing changes to the config
+When the config is reached through a symbolic link, the message leaves out the
+reason, which may quote the file: a pull request could plant a link to a file
+with credentials. Check such a config by its own path with `--config`.
 
-The config is read from the working tree, which in a pull request is the
-pull request's own version. A pull request can therefore change the policy
-it is checked against, for example by adding an ignore entry for its own
-package. With `--base` (as in the action), the report says plainly when the
-change adds, edits or deletes `.depdelta.yml`, and the ignored note lists
-every finding the config hid. Failure messages name the file the policy came
-from. Still, treat changes to
-`.depdelta.yml` like changes to CI configuration, for example with a
+## Pull requests that change the config
+
+With `--base` (as in the action), the change under review must not be able to
+excuse itself. The rules come from the config **at the base revision**, and
+the one in the work tree only counts where it is stricter:
+
+| Setting | What applies |
+|---|---|
+| `ignore`, `sources.allow` | the base's only |
+| `licenses` | both: a license that either one refuses is denied |
+| `fail-on` | the lower severity of the two |
+| `fail-on-flags` | the flags of both |
+| `vulnerability-scope` | `runtime` only when both say so |
+
+So a new `ignore` entry, a new trusted source or a dropped flag takes effect
+**after it is merged**, and the report says so:
+
+```text
+  warning: this change edits .depdelta.yml. New rules that loosen the check take effect only after they are merged; stricter ones count now. Not in effect yet: 1 ignore entry
+```
+
+- To accept a finding, merge the exception in a pull request of its own, then
+  update the one that needs it.
+- The first pull request that adds a config has no config at the base, so its
+  `ignore`, `sources` and other loosening settings do not count in it.
+- In a run on `push`, the base is the previous commit. A push that brings in
+  an exception together with the dependency it is for still reports the
+  finding, once.
+- The base revision itself counts, not the commit where the branch split off,
+  so an old branch cannot bring back rules that were since removed.
+- Deleting the config also takes effect after it is merged.
+- `--fail-on` and `--vulnerability-scope` on the command line still win.
+- A file given with `--config` is treated the same when it is inside the
+  repository. One outside it is not part of the change and applies as it is.
+- A config that is invalid at the base, or that is a link there which leaves
+  the repository, is an error: nothing says what it asks for. For a shared
+  config outside the repository, give its own path with `--config`.
+
+Without `--base`, depdelta compares your uncommitted changes with `HEAD` and
+uses the config in the work tree as it is, so you can try out an edit.
+
+The workflow file that runs the action, with its inputs, is not covered: treat
+changes to it, and to `.depdelta.yml`, with care, for example with a
 `CODEOWNERS` entry.
