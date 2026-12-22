@@ -27,6 +27,7 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	private := map[string]int{} // gems from other gem servers, by host
 	var remotes []string        // Bundler 1.x lists several in one GEM section
 	mixed := 0
+	checksums := map[[2]string][]Digest{} // by gem name and version
 	for i, raw := range lines(data) {
 		if strings.TrimSpace(raw) == "" {
 			continue
@@ -37,6 +38,19 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 			inSpecs = false
 			remotes = nil
 			revision = ""
+			continue
+		}
+		if section == "CHECKSUMS" {
+			// "  nokogiri (1.16.0-x86_64-linux) sha256=<hex>", one per platform
+			spec, sums, _ := strings.Cut(strings.TrimSpace(raw), ") ")
+			if name, version, ok := parseGemSpec(spec + ")"); ok {
+				for _, sum := range strings.Split(sums, ",") {
+					if algo, value, ok := strings.Cut(sum, "="); ok {
+						k := [2]string{name, version}
+						checksums[k] = append(checksums[k], Digest{Algo: algo, Value: value, File: spec})
+					}
+				}
+			}
 			continue
 		}
 		if section != "GEM" && section != "GIT" && section != "PATH" && section != "PLUGIN SOURCE" {
@@ -110,6 +124,11 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	}
 	if !known {
 		return nil, nil, fmt.Errorf("not a Gemfile.lock: no GEM, DEPENDENCIES or other Bundler section")
+	}
+	for i, p := range pkgs {
+		if p.Source == "" {
+			pkgs[i].Digests = checksums[[2]string{p.Name, p.Version}]
+		}
 	}
 	var warnings []string
 	if noRemote > 0 {

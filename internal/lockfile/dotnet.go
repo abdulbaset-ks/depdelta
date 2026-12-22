@@ -9,6 +9,8 @@ import (
 type nugetDep struct {
 	Type     string `json:"type"`
 	Resolved string `json:"resolved"`
+	// ContentHash covers the package without its signatures.
+	ContentHash string `json:"contentHash"`
 }
 
 func parseNuGet(data []byte) ([]Package, []string, error) {
@@ -36,7 +38,11 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 				continue
 			}
 			// The lockfile says which packages the project references itself.
-			pkgs = append(pkgs, Package{Name: name, Version: d.Resolved, Transitive: d.Type != "Direct"})
+			p := Package{Name: name, Version: d.Resolved, Transitive: d.Type != "Direct"}
+			if d.ContentHash != "" {
+				p.Digests = []Digest{{Algo: "nuget", Value: d.ContentHash}}
+			}
+			pkgs = append(pkgs, p)
 		}
 	}
 	var warnings []string

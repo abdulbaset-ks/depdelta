@@ -72,6 +72,20 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		p := Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]}
 		switch {
 		case looksLikeVersion(version):
+			// ["name@version", tarball URL or "", {metadata}, integrity]. The
+			// URL is empty for the default registry.
+			var tarball, integrity, registry string
+			if len(entry) > 1 && json.Unmarshal(entry[1], &tarball) != nil {
+				tarball = "" // no URL: the metadata follows
+			}
+			if json.Unmarshal(entry[len(entry)-1], &integrity) != nil {
+				integrity = ""
+			}
+			if len(entry) > 1 && tarball == integrity {
+				integrity = "" // the URL is the last element
+			}
+			p.Source, p.Version, registry = npmResolved(name, version, tarball, false)
+			p.Registries, p.Digests = npmRegistries(registry), npmDigests(p.Source, integrity)
 		case strings.HasPrefix(version, "workspace:"):
 			continue // a workspace member: the project's own code
 		case strings.HasPrefix(version, "link:"):
