@@ -91,6 +91,7 @@ type pattern struct {
 	rule    Rule
 	re      *regexp.Regexp
 	needles [][]byte
+	longest int // of the needles
 	// required holds what the expression cannot match without: see required.
 	required [][][]byte
 	// quick, when set, rules out more places: every match has what it looks
@@ -106,6 +107,7 @@ func pat(rule Rule, needles, expr string) pattern {
 	p := pattern{rule: rule, re: regexp.MustCompile(expr)}
 	for _, n := range strings.Split(needles, "|") {
 		p.needles = append(p.needles, []byte(n))
+		p.longest = max(p.longest, len(n))
 	}
 	for _, list := range required(expr) {
 		var l [][]byte
@@ -176,56 +178,6 @@ var reservedNets = []netip.Prefix{
 	netip.MustParsePrefix("8.8.8.8/32"),
 	netip.MustParsePrefix("8.8.4.4/32"),
 	netip.MustParsePrefix("9.9.9.9/32"),
-}
-
-// inComment reports a match on a line that starts as a comment. Comments
-// mention APIs all the time; malware that hides code in comments cannot run
-// it from there. Code after the end of a comment is not in it.
-func inComment(text []byte, off int) bool {
-	// Only look back as far as the answer needs, or every match on one long
-	// line would search the line again.
-	const longLine = 400
-	from := max(0, off-longLine-1)
-	start := from + bytes.LastIndexByte(text[from:off], '\n') + 1
-	if off-start > longLine {
-		return false // a long (minified) line: the start says little
-	}
-	line := text[start:off]
-next:
-	for {
-		line = bytes.TrimLeft(line, " \t")
-		for _, c := range blockComments {
-			if bytes.HasPrefix(line, c.open) {
-				_, after, closed := bytes.Cut(line[c.skip:], c.end)
-				if !closed {
-					return true
-				}
-				line = after
-				continue next
-			}
-		}
-		for _, c := range lineComments {
-			if bytes.HasPrefix(line, c) {
-				// "#!" shebangs are code.
-				return !bytes.HasPrefix(line, []byte("#!"))
-			}
-		}
-		return false
-	}
-}
-
-var lineComments = [][]byte{[]byte("//"), []byte("#"), []byte("REM "), []byte("::")}
-
-// blockComments are comments that can end before the line does. A line that
-// starts with "*" is taken for the middle or the end of one. skip is where to
-// look for the end: "/*/" does not end itself, "*/" does.
-var blockComments = []struct {
-	open, end []byte
-	skip      int
-}{
-	{[]byte("/*"), []byte("*/"), 2},
-	{[]byte("*"), []byte("*/"), 0},
-	{[]byte("<!--"), []byte("-->"), 4},
 }
 
 func (p pattern) mayMatch(lower []byte) bool {
@@ -850,8 +802,9 @@ func (s *scanner) file(f File) {
 		s.add(Finding{Rule: rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install, Region: off / RegionSize})
 	}
 	set := searches[l]()
-	for _, m := range set.run(text, s.expired) {
-		add(set.patterns[m.pattern].rule, m.off)
+	fold := foldText(text)
+	for _, m := range set.run(fold.text, commentsIn(f.Path), s.expired) {
+		add(set.patterns[m.pattern].rule, fold.place(m.off))
 	}
 	if s.expired() {
 		return
@@ -1082,6 +1035,9 @@ func allHex(b []byte) bool {
 // isAuxiliary reports test, documentation, example and benchmark files.
 func isAuxiliary(p string) bool {
 	base := strings.ToLower(p)
+	if d, rest, ok := strings.Cut(base, "/scripts/"); ok && strings.HasSuffix(d, ".data") && !strings.Contains(d, "/") {
+		base = rest // a wheel's commands, which pip installs
+	}
 	for {
 		d, rest, nested := strings.Cut(base, "/")
 		if !nested {

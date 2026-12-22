@@ -2,38 +2,58 @@ package inspect
 
 // Simple versions of the code that was made faster. The tests compare both.
 
-import "bytes"
+import (
+	"bytes"
+	"maps"
+	"slices"
+)
 
-// refFind is the original search, one pass per keyword and region. It returns the offset of the first match in text, or -1. The
+// refFind is a plain search, one pass per keyword and region. It returns the
+// offset of the first match that is code in text, or -1. The
 // expression only runs on a window around each keyword hit, which keeps
 // large and minified files fast. Every pattern matches within a few hundred
 // bytes, so the window loses nothing.
-func (p pattern) refFind(text, lower []byte, from, to int) int {
-	const window = 512
-	best := -1
-	to = min(to, len(lower))
+func (p pattern) refFind(text, lower []byte, style commentStyle, from, to int) int {
+	near := map[int]bool{} // places of keywords
 	for _, n := range p.needles {
-		for i, hits := from, 0; i < to && hits < 200; hits++ {
-			j := bytes.Index(lower[i:min(len(lower), to+len(n)-1)], n)
-			if j < 0 {
+		for i := from; i < min(to, len(text)); {
+			if !bytes.HasPrefix(lower[i:], n) {
+				i++
+				continue
+			}
+			near[i] = true
+			i += len(n)
+		}
+	}
+	at := slices.Sorted(maps.Keys(near))
+	best := -1
+	for len(at) > 0 {
+		// Take places that are near each other together.
+		n := 1
+		for n < len(at) && at[n]-at[n-1] <= 1024 && at[n]-at[0] <= 4096 {
+			n++
+		}
+		start := max(0, at[0]-512, 1+bytes.LastIndexByte(text[:at[0]], '\n'))
+		end := min(len(text), at[n-1]+p.longest+512)
+		at = at[n:]
+		for start < end {
+			loc := p.re.FindIndex(text[start:end])
+			if loc == nil {
 				break
 			}
-			at := i + j
-			if best >= 0 && at > best {
-				break
-			}
-			lo := max(0, at-window)
-			if nl := bytes.LastIndexByte(text[lo:at], '\n'); nl >= 0 {
-				lo += nl + 1 // start at a line start so ^ anchors behave
-			}
-			hi := min(len(text), at+len(n)+window)
-			if loc := p.re.FindIndex(text[lo:hi]); loc != nil && (p.valid == nil || p.valid(text[lo+loc[0]:lo+loc[1]])) && !inComment(text, lo+loc[0]) {
-				if best < 0 || lo+loc[0] < best {
-					best = lo + loc[0]
+			m := text[start+loc[0] : start+loc[1]]
+			off := start + loc[0]
+			next, commented := newComments(text, style).skip(off)
+			if p.valid != nil && !p.valid(m) {
+				start += loc[1]
+			} else if commented {
+				start = max(next, off+1)
+			} else {
+				if best < 0 || off < best {
+					best = off
 				}
 				break
 			}
-			i = at + len(n)
 		}
 	}
 	return best
