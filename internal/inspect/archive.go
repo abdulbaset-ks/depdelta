@@ -7,13 +7,14 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"path"
 	"strings"
+	"sync"
 
+	"github.com/abdulbaset-ks/depdelta/internal/inspect/inflate"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
 
@@ -170,6 +171,70 @@ func (c *cappedReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// unpacked is a cappedReader for gzip data that can skip forward without
+// copying what it skips. archive/tar does so by seeking, and reports an error
+// that ends a skip early at the read that follows.
+type unpacked struct {
+	gz        *inflate.Gzip
+	pos, left int64
+}
+
+func (u *unpacked) Read(b []byte) (int, error) {
+	if u.left <= 0 {
+		return 0, errUnpacked
+	}
+	n, err := u.gz.Read(b[:min(int64(len(b)), u.left)])
+	u.pos += int64(n)
+	u.left -= int64(n)
+	return n, err
+}
+
+func (u *unpacked) Seek(offset int64, whence int) (int64, error) {
+	if whence != io.SeekCurrent || offset < 0 {
+		return 0, errors.ErrUnsupported
+	}
+	n := u.gz.Discard(min(offset, u.left))
+	u.pos += n
+	u.left -= n
+	return u.pos, nil
+}
+
+// noData is an empty input.
+type noData struct{}
+
+func (noData) Read([]byte) (int, error) { return 0, io.EOF }
+
+// Decompressors are used again: each has buffers of about 200 KB.
+var (
+	gzips    = sync.Pool{New: func() any { g, _ := inflate.NewGzip(noData{}); return g }}
+	deflates = sync.Pool{New: func() any { return inflate.NewReader(noData{}) }}
+)
+
+// pooledInflater returns its decompressor to the pool when closed.
+type pooledInflater struct{ *inflate.Reader }
+
+func newInflater(r io.Reader) io.ReadCloser {
+	z := deflates.Get().(*inflate.Reader)
+	z.Reset(r)
+	return &pooledInflater{z}
+}
+
+func (p *pooledInflater) Read(b []byte) (int, error) {
+	if p.Reader == nil {
+		return 0, errors.New("read after close")
+	}
+	return p.Reader.Read(b)
+}
+
+func (p *pooledInflater) Close() error {
+	if p.Reader != nil {
+		p.Reset(noData{})
+		deflates.Put(p.Reader)
+		p.Reader = nil
+	}
+	return nil
+}
+
 // ReadTar reads a .tgz, .tar.gz or .crate archive as it arrives, without
 // holding it in memory. What cannot be read is listed in Contents.Missed.
 func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
@@ -180,12 +245,15 @@ func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
 }
 
 func (c *collector) tar(r io.Reader) error {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
+	gz := gzips.Get().(*inflate.Gzip)
+	defer func() {
+		_ = gz.Reset(noData{}) // the pool must not hold on to r
+		gzips.Put(gz)
+	}()
+	if err := gz.Reset(r); err != nil {
 		return fmt.Errorf("not a gzip archive: %w", err)
 	}
-	defer gz.Close()
-	tr := tar.NewReader(&cappedReader{gz, c.lim.MaxRead})
+	tr := tar.NewReader(&unpacked{gz: gz, left: c.lim.MaxRead})
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -219,6 +287,7 @@ func (c *collector) zip(r io.ReaderAt, size int64) error {
 	if err != nil {
 		return fmt.Errorf("not a zip archive: %w", err)
 	}
+	zr.RegisterDecompressor(zip.Deflate, newInflater)
 	unread, first := 0, ""
 	left := c.lim.MaxRead
 	for _, f := range zr.File {
