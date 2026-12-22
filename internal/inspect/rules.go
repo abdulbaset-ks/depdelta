@@ -2,14 +2,16 @@ package inspect
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
 	"regexp"
-	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
 
 // Rule names a behavior found in a package.
@@ -181,8 +183,12 @@ func (p pattern) find(text, lower []byte, from, to int) int {
 // mention APIs all the time; malware that hides code in comments cannot run
 // it from there.
 func inComment(text []byte, off int) bool {
-	start := bytes.LastIndexByte(text[:off], '\n') + 1
-	if off-start > 400 {
+	// Only look back as far as the answer needs, or every match on one long
+	// line would search the line again.
+	const longLine = 400
+	from := max(0, off-longLine-1)
+	start := from + bytes.LastIndexByte(text[from:off], '\n') + 1
+	if off-start > longLine {
 		return false // a long (minified) line: the start says little
 	}
 	line := bytes.TrimLeft(text[start:off], " \t")
@@ -373,8 +379,28 @@ func langOf(p string) lang {
 
 // Scan inspects the files of one package version.
 func Scan(files []File) []Finding {
-	s := &scanner{installFiles: map[string]bool{}}
+	findings, _ := Inspect(context.Background(), &Contents{Files: files})
+	return findings
+}
+
+// Inspect scans what was read of an archive. missed says, in plain words,
+// what was not inspected: what the reader could not read, files too large
+// to scan whole, a manifest that does not parse, or the rest of the package
+// when ctx ends first.
+func Inspect(ctx context.Context, c *Contents) (findings []Finding, missed []string) {
+	s := &scanner{ctx: ctx, eco: c.Ecosystem, installFiles: map[string]bool{}, missed: append([]string(nil), c.Missed...)}
+	s.scan(c.Files)
+	if s.stopped {
+		s.miss("the inspection ran out of time")
+	}
+	return s.findings, s.missed
+}
+
+func (s *scanner) scan(files []File) {
 	for _, f := range files {
+		if isManifest(f.Path) && cutShort(f) && (f.Path != "package.json" || s.eco == lockfile.Npm) {
+			s.missFile(f)
+		}
 		switch f.Path {
 		case "package.json":
 			s.npmManifest(f)
@@ -391,15 +417,45 @@ func Scan(files []File) []Finding {
 	s.entryPoints(files)
 	s.dependencyUse(files)
 	for _, f := range files {
+		if s.expired() {
+			return
+		}
 		s.file(f)
 	}
-	return s.findings
 }
 
 type scanner struct {
+	ctx          context.Context
+	eco          lockfile.Ecosystem // empty when unknown
 	findings     []Finding
 	installFiles map[string]bool
 	seen         map[string]bool
+	deps         int // dependencies recorded
+	missed       []string
+	stopped      bool // ctx ended before the scan did
+}
+
+// expired reports, and remembers, that the time for this package is up. The
+// loops over files, patterns and regions check it, so one hostile package
+// cannot hold up the run.
+func (s *scanner) expired() bool {
+	s.stopped = s.stopped || s.ctx.Err() != nil
+	return s.stopped
+}
+
+func (s *scanner) miss(format string, args ...any) {
+	s.missed = append(s.missed, fmt.Sprintf(format, args...))
+}
+
+// cutShort reports a file whose data is not complete.
+func cutShort(f File) bool { return f.Size > int64(len(f.Data)) }
+
+func (s *scanner) missFile(f File) {
+	if len(f.Data) == 0 {
+		s.miss("%s was not read, because the package holds too much code", f.Path)
+		return
+	}
+	s.miss("only the first %s of %s were inspected", megabytes(int64(len(f.Data))), f.Path)
 }
 
 var (
@@ -446,7 +502,7 @@ func (s *scanner) followInstallFiles(files []File) {
 		var next []string
 		for _, p := range queue {
 			f, ok := byPath[p]
-			if !ok || len(f.Data) > 512<<10 {
+			if !ok || s.expired() || len(f.Data) > 512<<10 {
 				continue
 			}
 			refs := [][]byte{}
@@ -506,14 +562,16 @@ var (
 
 func (s *scanner) entryPoints(files []File) {
 	pkgs := map[string]bool{}
-	var topLevel []string
+	topLevel := map[string]bool{}
 	name := ""
 	for _, f := range files {
 		switch base := path.Base(f.Path); {
 		case base == "__init__.py":
 			pkgs[path.Dir(f.Path)] = true
 		case base == "top_level.txt" && (strings.HasSuffix(path.Dir(f.Path), ".dist-info") || strings.HasSuffix(path.Dir(f.Path), ".egg-info")):
-			topLevel = append(topLevel, strings.Fields(string(f.Data))...)
+			for name := range strings.FieldsSeq(string(f.Data)) {
+				topLevel[name] = true
+			}
 		case f.Path == "PKG-INFO" || strings.HasSuffix(f.Path, ".dist-info/METADATA"):
 			if m := distName.FindSubmatch(f.Data); m != nil && name == "" {
 				name = strings.ToLower(nameSeps.ReplaceAllString(string(m[1]), "_"))
@@ -537,7 +595,7 @@ func (s *scanner) entryPoints(files []File) {
 	var entries []string
 	switch {
 	case len(topLevel) > 0:
-		entries = pick(func(b string) bool { return contains(topLevel, b) })
+		entries = pick(func(b string) bool { return topLevel[b] })
 	case name != "" && len(pick(func(b string) bool { return strings.ToLower(b) == name })) > 0:
 		entries = pick(func(b string) bool { return strings.ToLower(b) == name })
 	case len(cands) == 1:
@@ -548,12 +606,24 @@ func (s *scanner) entryPoints(files []File) {
 	}
 }
 
+// maxDeps bounds the dependencies checked per package. Each is searched
+// for in the code and compared with popular names.
+const maxDeps = 5000
+
 // meta records manifest facts used to compare releases; they never decide a
 // verdict on their own.
 func (s *scanner) meta(rule Rule, file, value string) {
 	value = Sanitize(strings.TrimSpace(value))
 	if value == "" || len(value) > 214 {
 		return
+	}
+	if rule == RuleDependency {
+		if s.deps++; s.deps > maxDeps {
+			if s.deps == maxDeps+1 {
+				s.miss("%s declares more than %d dependencies; the rest were not checked", file, maxDeps)
+			}
+			return
+		}
 	}
 	s.findings = append(s.findings, Finding{Rule: rule, File: file, Snippet: value})
 }
@@ -582,7 +652,7 @@ func (s *scanner) pkgInfoMeta(f File) {
 // target) without a full TOML parser; it only needs names.
 func (s *scanner) cargoMeta(f File) {
 	section := ""
-	for _, line := range strings.Split(string(f.Data), "\n") {
+	for line := range strings.SplitSeq(string(f.Data), "\n") {
 		t := strings.TrimSpace(line)
 		if strings.HasPrefix(t, "[") {
 			section = strings.Trim(t, "[] ")
@@ -642,31 +712,42 @@ func (s *scanner) add(f Finding) {
 
 // npmManifest records install hooks and the files they run.
 func (s *scanner) npmManifest(f File) {
-	var m struct {
-		Version              any            `json:"version"`
-		Scripts              map[string]any `json:"scripts"`
-		Dependencies         map[string]any `json:"dependencies"`
-		OptionalDependencies map[string]any `json:"optionalDependencies"`
-	}
-	if json.Unmarshal(f.Data, &m) != nil {
+	// Read each field on its own, by its exact name, as npm does: one field
+	// of an unexpected type, or one named "Scripts", must not hide the rest.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimBOM(f.Data), &fields) != nil {
+		if s.eco == lockfile.Npm && !cutShort(f) {
+			s.miss("package.json is not valid JSON")
+		}
 		return
 	}
-	if v, ok := m.Version.(string); ok {
-		s.meta(RuleVersion, f.Path, v)
+	object := func(name string) (m map[string]any) {
+		if json.Unmarshal(fields[name], &m) != nil {
+			return nil
+		}
+		return m
 	}
-	for _, deps := range []map[string]any{m.Dependencies, m.OptionalDependencies} {
-		for name := range deps {
+	var version string
+	if json.Unmarshal(fields["version"], &version) == nil {
+		s.meta(RuleVersion, f.Path, version)
+	}
+	for _, field := range []string{"dependencies", "optionalDependencies"} {
+		for name := range object(field) {
 			s.meta(RuleDependency, f.Path, name)
 		}
 	}
+	scripts := object("scripts")
 	for _, hook := range []string{"preinstall", "install", "postinstall"} {
-		cmd, ok := m.Scripts[hook].(string)
+		cmd, ok := scripts[hook].(string)
 		if !ok || strings.TrimSpace(cmd) == "" {
 			continue
 		}
 		s.add(Finding{Rule: RuleInstallHook, File: "package.json", Snippet: hook + ": " + shorten(cmd), InstallTime: true})
 		lowerCmd := []byte(strings.ToLower(cmd))
 		for _, p := range join(generic, shellPatterns) {
+			if s.expired() {
+				return
+			}
 			if p.mayMatch(lowerCmd) && p.re.MatchString(cmd) {
 				s.add(Finding{Rule: p.rule, File: "package.json (" + hook + ")", Snippet: shorten(cmd), InstallTime: true})
 			}
@@ -677,10 +758,10 @@ func (s *scanner) npmManifest(f File) {
 	}
 }
 
+// trimBOM drops a UTF-8 byte order mark, which npm accepts and Go does not.
+func trimBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) }
+
 func (s *scanner) file(f File) {
-	if len(f.Data) == 0 {
-		return
-	}
 	if isBinary(f.Data) {
 		if isExecutable(f.Data) && f.Size > 4096 {
 			s.add(Finding{Rule: RuleBinary, File: f.Path})
@@ -697,9 +778,11 @@ func (s *scanner) file(f File) {
 		install = true
 	case strings.HasSuffix(f.Path, ".pth"):
 		// .pth lines starting with "import" run at every interpreter start.
-		for i, line := range strings.Split(string(f.Data), "\n") {
+		n := 0
+		for line := range strings.SplitSeq(string(f.Data), "\n") {
+			n++
 			if strings.HasPrefix(strings.TrimSpace(line), "import ") {
-				s.add(Finding{Rule: RuleInstallHook, File: f.Path, Line: i + 1, Snippet: shorten(line), InstallTime: true})
+				s.add(Finding{Rule: RuleInstallHook, File: f.Path, Line: n, Snippet: shorten(line), InstallTime: true})
 				install = true
 				break
 			}
@@ -728,8 +811,11 @@ func (s *scanner) file(f File) {
 		// shell scripts only matter when an install hook starts them.
 		return
 	}
+	if cutShort(f) {
+		s.missFile(f)
+	}
 	text := f.Data
-	lower := bytes.ToLower(text)
+	lower := lowerASCII(text)
 	lines := newLineIndex(text)
 	add := func(rule Rule, off int) {
 		line, snippet := lines.at(off)
@@ -739,6 +825,9 @@ func (s *scanner) file(f File) {
 		// Each region is searched once, so large files cost no more than
 		// one pass per keyword.
 		for start := 0; start < len(text); start += RegionSize {
+			if s.expired() {
+				return
+			}
 			if off := p.find(text, lower, start, start+RegionSize); off >= 0 {
 				add(p.rule, off)
 			}
@@ -808,6 +897,10 @@ func mixedBase58(s []byte) bool {
 // which pushes it out of sight in editors and code review. It returns the
 // offset of the hidden code, or -1.
 func findHiddenCode(b []byte) int {
+	// textBefore says whether the line has visible text before prev. It is
+	// carried from one run of spaces to the next, so that a long line is read
+	// once and not again for every run on it.
+	prev, textBefore := 0, false
 	for i := 0; i < len(b); {
 		j := bytes.Index(b[i:], []byte("          ")) // 10 spaces: a cheap first check
 		if j < 0 {
@@ -818,9 +911,13 @@ func findHiddenCode(b []byte) int {
 		for k < len(b) && (b[k] == ' ' || b[k] == '\t') {
 			k++
 		}
-		lineStart := bytes.LastIndexByte(b[:start], '\n') + 1
-		if k-start >= 150 && k < len(b) && b[k] != '\n' && b[k] != '\r' && start > lineStart &&
-			len(bytes.TrimSpace(b[lineStart:start])) > 0 {
+		since := b[prev:start]
+		if nl := bytes.LastIndexByte(since, '\n'); nl >= 0 {
+			since, textBefore = since[nl+1:], false
+		}
+		textBefore = textBefore || len(bytes.TrimSpace(since)) > 0
+		prev = start
+		if k-start >= 150 && k < len(b) && b[k] != '\n' && b[k] != '\r' && textBefore {
 			return k
 		}
 		i = k + 1
@@ -931,42 +1028,66 @@ func isAlnum(c byte) bool {
 }
 func isWord(c byte) bool { return isAlnum(c) || c == '_' || c == '$' }
 
-// lineIndex maps offsets to line numbers, counting newlines once.
+// lineIndex maps offsets to line numbers.
 type lineIndex struct {
 	text   []byte
-	starts []int // offsets of line starts, built on first use
+	before []int // newlines before each block of lineBlock bytes, built on first use
 }
+
+const lineBlock = 4096
 
 func newLineIndex(text []byte) *lineIndex { return &lineIndex{text: text} }
 
 func (li *lineIndex) at(off int) (int, string) {
-	if li.starts == nil {
-		li.starts = []int{0}
-		for i, c := range li.text {
-			if c == '\n' {
-				li.starts = append(li.starts, i+1)
-			}
+	if li.before == nil {
+		n := 0
+		for i := 0; i <= len(li.text); i += lineBlock {
+			li.before = append(li.before, n)
+			n += bytes.Count(li.text[i:min(i+lineBlock, len(li.text))], []byte("\n"))
 		}
 	}
-	line := sort.SearchInts(li.starts, off+1) // first start after off
-	return line, snippetAt(li.text, off)
+	block := off / lineBlock
+	return li.before[block] + bytes.Count(li.text[block*lineBlock:off], []byte("\n")) + 1, snippetAt(li.text, off)
 }
 
+// maxSnippet is how much of a line a finding quotes.
+const maxSnippet = 160
+
 func snippetAt(text []byte, off int) string {
-	start := bytes.LastIndexByte(text[:off], '\n') + 1
-	end := bytes.IndexByte(text[off:], '\n')
+	// Look for the ends of the line only as far as the snippet can reach.
+	from, to := max(0, off-maxSnippet-1), min(len(text), off+maxSnippet+1)
+	start := from + bytes.LastIndexByte(text[from:off], '\n') + 1
+	end := bytes.IndexByte(text[off:to], '\n')
 	if end < 0 {
-		end = len(text)
+		end = to
 	} else {
 		end += off
 	}
 	// Center long (minified) lines on the match.
-	if end-start > 160 {
+	if end-start > maxSnippet {
 		start = max(start, off-60)
 		end = min(end, off+100)
 	}
 	return shorten(string(text[start:end]))
 }
+
+// lowerASCII lower-cases A to Z only. Unlike bytes.ToLower it never changes
+// the length (U+212A, the Kelvin sign, is three bytes and its lower case
+// one), so offsets into the result are offsets into the text.
+func lowerASCII(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// Shorten makes text from a package fit to show: printable, on one line, at
+// most 140 characters.
+func Shorten(s string) string { return shorten(s) }
 
 func shorten(s string) string {
 	s = strings.Join(strings.Fields(Sanitize(s)), " ")

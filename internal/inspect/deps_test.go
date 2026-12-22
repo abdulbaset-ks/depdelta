@@ -215,7 +215,7 @@ func TestCodeDigestIgnoresVersion(t *testing.T) {
 
 func TestPyUsageOddImports(t *testing.T) {
 	// A trailing comma or a bare "import" line must not crash the scan.
-	u := pyUsage(files("pkg/a.py", "import os, \nimport\nimport  ,\nimport yaml as y, json\n"))
+	u := pyUsage(files("pkg/a.py", "import os, \nimport\nimport  ,\nimport yaml as y, json\n"), func() bool { return false })
 	for _, want := range []string{"os", "yaml", "json"} {
 		if !u.names[want] {
 			t.Errorf("missing %s in %v", want, u.names)

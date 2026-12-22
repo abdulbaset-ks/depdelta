@@ -40,11 +40,14 @@ func (s *scanner) dependencyUse(files []File) {
 		var u usage
 		switch manifestEcosystem(manifest) {
 		case lockfile.Npm:
-			u = npmUsage(files)
+			u = npmUsage(files, s.expired)
 		case lockfile.PyPI:
-			u = pyUsage(files)
+			u = pyUsage(files, s.expired)
 		case lockfile.CratesIO:
-			u = rustUsage(files)
+			u = rustUsage(files, s.expired)
+		}
+		if s.expired() {
+			return // an unfinished search would call used dependencies unused
 		}
 		if u.code == 0 {
 			continue // nothing to search: a metadata-only or empty package
@@ -152,9 +155,12 @@ var dynamicRequire = regexp.MustCompile(`(?:^|[^\w$.])(?:require|import)\(\s*(?:
 // rule is about dependencies nothing refers to at all, and a lenient search
 // keeps bin scripts, "exports" targets and configuration-driven loading
 // from looking unused.
-func npmUsage(files []File) usage {
+func npmUsage(files []File, expired func() bool) usage {
 	u := usage{names: map[string]bool{}, peers: map[string]bool{}}
 	for _, f := range files {
+		if expired() {
+			break
+		}
 		base := path.Base(f.Path)
 		switch {
 		case f.Path == "package.json":
@@ -190,7 +196,7 @@ func npmUsage(files []File) usage {
 // dependency, so naming one there does not count.
 func (u *usage) manifestNames(data []byte) {
 	var m map[string]any
-	if json.Unmarshal(data, &m) != nil {
+	if json.Unmarshal(trimBOM(data), &m) != nil {
 		return
 	}
 	if peers, ok := m["peerDependencies"].(map[string]any); ok {
@@ -293,13 +299,14 @@ var (
 
 // pyUsage collects the modules a Python package imports, with every
 // parent module ("a.b.c" adds "a" and "a.b").
-func pyUsage(files []File) usage {
+func pyUsage(files []File, expired func() bool) usage {
 	u := usage{names: map[string]bool{}}
 	add := func(mod string) {
 		mod = strings.ToLower(strings.TrimSpace(mod))
 		if mod == "" || strings.HasPrefix(mod, ".") {
 			return
 		}
+		mod = mod[:min(len(mod), 500)] // no real module path is longer, and each parent is a copy
 		for i := range mod {
 			if mod[i] == '.' {
 				u.names[mod[:i]] = true
@@ -308,6 +315,9 @@ func pyUsage(files []File) usage {
 		u.names[mod] = true
 	}
 	for _, f := range files {
+		if expired() {
+			break
+		}
 		if langOf(f.Path) != langPy || isBinary(f.Data) {
 			continue
 		}
@@ -338,9 +348,12 @@ var (
 
 // rustUsage collects the crate names Rust code refers to, as a path
 // ("name::item") or in "use name" and "extern crate name".
-func rustUsage(files []File) usage {
+func rustUsage(files []File, expired func() bool) usage {
 	u := usage{names: map[string]bool{}}
 	for _, f := range files {
+		if expired() {
+			break
+		}
 		if langOf(f.Path) != langRust || isBinary(f.Data) {
 			continue
 		}

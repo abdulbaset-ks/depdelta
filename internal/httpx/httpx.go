@@ -55,25 +55,39 @@ func (c *Client) Do(ctx context.Context, method, url string, body, out any) erro
 	})
 }
 
-// Download fetches url and returns its body, failing with ErrTooLarge
-// beyond limit bytes.
-func (c *Client) Download(ctx context.Context, url string, limit int64) ([]byte, error) {
-	var data []byte
-	err := c.send(ctx, http.MethodGet, url, nil, "*/*", func(resp *http.Response) error {
+// Stream fetches url and passes the body to read as it arrives, so a large
+// download is never held in memory. Reading more than limit bytes fails with
+// ErrTooLarge. The client's own timeout, meant for short answers, does not
+// apply: ctx must carry a deadline.
+func (c *Client) Stream(ctx context.Context, url string, limit int64, read func(io.Reader) error) error {
+	d, hc := *c, *c.HTTP
+	hc.Timeout = 0
+	d.HTTP = &hc
+	return d.send(ctx, http.MethodGet, url, nil, "*/*", func(resp *http.Response) error {
 		if resp.ContentLength > limit {
 			return ErrTooLarge
 		}
-		b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		if err != nil {
-			return fmt.Errorf("GET %s: %w", url, err)
-		}
-		if int64(len(b)) > limit {
-			return ErrTooLarge
-		}
-		data = b
-		return nil
+		return read(&limitedReader{resp.Body, limit})
 	})
-	return data, err
+}
+
+// limitedReader fails with ErrTooLarge, from then on, once more than n bytes
+// were read.
+type limitedReader struct {
+	r io.Reader
+	n int64
+}
+
+func (l *limitedReader) Read(b []byte) (int, error) {
+	if l.n < 0 {
+		return 0, ErrTooLarge
+	}
+	// Ask for one byte more than allowed, to tell the end from too much.
+	n, err := l.r.Read(b[:min(int64(len(b)), l.n+1)])
+	if l.n -= int64(n); l.n < 0 {
+		return n - 1, ErrTooLarge
+	}
+	return n, err
 }
 
 // send performs a request with retries and hands a 200 response to handle.

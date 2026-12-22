@@ -86,10 +86,21 @@ func ParsePolicy(s string) (Policy, error) {
 			}
 		}
 		if !found {
-			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, typosquat, provenance-lost, non-registry, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
+			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, not-inspected, typosquat, provenance-lost, non-registry, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
 		}
 	}
 	return p, nil
+}
+
+// shouldBeInspected reports whether a version the registry knows was not, or
+// not fully, inspected.
+func (c *Change) shouldBeInspected() bool {
+	for _, n := range c.NotInspected {
+		if !n.NotFound {
+			return true
+		}
+	}
+	return false
 }
 
 // Violations lists why the result breaks the policy; empty means it passes.
@@ -104,10 +115,20 @@ func (r *Result) Violations(p Policy) []string {
 					}
 				}
 			}
+			all, missed := false, false
 			for _, fl := range p.Flags {
-				if c.HasFlag(fl) {
+				switch {
+				case fl == FlagNotInspected:
+					all = true
+				case c.HasFlag(fl):
 					out = append(out, fmt.Sprintf("%s: %s is flagged %s", f.Path, c.Name, fl))
 				}
+				missed = missed || fl == FlagMalicious || fl == FlagSuspicious
+			}
+			// Code nobody looked at cannot pass a check for bad code. Private
+			// packages are the exception: see NotInspected.NotFound.
+			if c.HasFlag(FlagNotInspected) && (all || missed && c.shouldBeInspected()) {
+				out = append(out, fmt.Sprintf("%s: %s was not fully inspected (%s)", f.Path, c.Name, FlagNotInspected))
 			}
 		}
 	}

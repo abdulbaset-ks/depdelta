@@ -224,17 +224,8 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 	switch f {
 	case analyze.FlagInstallScript:
 		return "runs an install script"
-	case analyze.FlagRecent:
-		if c.PublishedAt != nil {
-			return "published " + age(now, *c.PublishedAt)
-		}
-		return "published very recently"
-	case analyze.FlagLicenseDenied:
-		return fmt.Sprintf("license %s is not allowed by the repository config", c.License)
-	case analyze.FlagLicenseChanged:
-		return fmt.Sprintf("license changed: %s → %s", c.PreviousLicense, c.License)
-	case analyze.FlagDeprecated:
-		return "deprecated by its maintainers"
+	case analyze.FlagRecent, analyze.FlagLicenseDenied, analyze.FlagLicenseChanged, analyze.FlagDeprecated:
+		return metadataNote(c, f, now)
 	case analyze.FlagMajor:
 		return "major version bump"
 	case analyze.FlagMalicious, analyze.FlagSuspicious:
@@ -245,7 +236,16 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 		if c.Inspection == nil {
 			return label
 		}
+		if len(c.To) > 1 && c.Inspection.Version != "" {
+			label += " in " + c.Inspection.Version
+		}
 		return label + ": " + strings.Join(c.Inspection.Reasons, "; ")
+	case analyze.FlagNotInspected:
+		var parts []string
+		for _, n := range c.NotInspected {
+			parts = append(parts, n.Version+": "+strings.Join(n.Reasons, "; "))
+		}
+		return "code not fully inspected, so it may not be clean: " + strings.Join(parts, "; ")
 	case analyze.FlagTyposquat:
 		if c.Typosquat != nil {
 			return fmt.Sprintf("name looks like the popular package %s (%s)", c.Typosquat.Target, c.Typosquat.How)
@@ -259,6 +259,35 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 		return fmt.Sprintf("published by %s; the previous version by %s", inspect.Sanitize(c.Publisher), inspect.Sanitize(c.PreviousPublisher))
 	}
 	return string(f)
+}
+
+// metadataNote explains a flag that comes from registry metadata. When the
+// change adds several versions it names the ones the flag is about.
+func metadataNote(c analyze.Change, f analyze.Flag, now time.Time) string {
+	note := func(v analyze.VersionInfo) string {
+		switch f {
+		case analyze.FlagRecent:
+			if v.PublishedAt != nil {
+				return "published " + age(now, *v.PublishedAt)
+			}
+			return "published very recently"
+		case analyze.FlagLicenseDenied:
+			return fmt.Sprintf("license %s is not allowed by the repository config", v.License)
+		case analyze.FlagLicenseChanged:
+			return fmt.Sprintf("license changed: %s → %s", v.PreviousLicense, v.License)
+		}
+		return "deprecated by its maintainers"
+	}
+	var parts []string
+	for _, v := range c.Versions {
+		if v.HasFlag(f) {
+			parts = append(parts, v.Version+": "+note(v))
+		}
+	}
+	if len(parts) == 0 {
+		return note(analyze.VersionInfo{License: c.License, PreviousLicense: c.PreviousLicense, PublishedAt: c.PublishedAt})
+	}
+	return strings.Join(parts, "; ")
 }
 
 // maxSource bounds how much of a source a report shows.
@@ -324,6 +353,19 @@ func evidenceLines(c analyze.Change, n int) []string {
 		out = append(out, line)
 	}
 	return out
+}
+
+// Printable makes text safe for a terminal or a CI log: control characters
+// are replaced, so text from a lockfile or package cannot move the cursor or
+// start a line of its own, and the markers that make GitHub Actions read a
+// line as a command ("::error::" at its start, "##[error]" anywhere) are
+// broken up.
+func Printable(s string) string {
+	s = strings.ReplaceAll(inspect.Sanitize(s), "##[", "# #[")
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(s), "::"); ok {
+		s = ": :" + rest
+	}
+	return s
 }
 
 func otherFlags(c analyze.Change) []analyze.Flag {

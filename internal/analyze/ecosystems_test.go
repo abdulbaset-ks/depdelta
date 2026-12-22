@@ -53,7 +53,7 @@ func TestInspectSkipsUnsupportedEcosystems(t *testing.T) {
 		t.Errorf("registry requests = %v, want %v", asked, want)
 	}
 	// Only the two lodash downloads failed; the other ecosystems add nothing.
-	if want := []string{"2 package versions could not be downloaded for code inspection"}; !reflect.DeepEqual(res.Notes, want) {
+	if want := []string{"2 package versions are not in the registry, such as private packages, and were not inspected"}; !reflect.DeepEqual(res.Notes, want) {
 		t.Errorf("notes = %q, want %q", res.Notes, want)
 	}
 	for _, f := range res.Files {

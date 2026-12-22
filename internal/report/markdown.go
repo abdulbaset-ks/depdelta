@@ -8,6 +8,7 @@ import (
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
 	"github.com/abdulbaset-ks/depdelta/internal/diff"
+	"github.com/abdulbaset-ks/depdelta/internal/inspect"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
 	"github.com/abdulbaset-ks/depdelta/internal/version"
 )
@@ -186,6 +187,8 @@ func writeAttention(b *strings.Builder, d Data, rowLimit int) {
 					icon, rank = "🔓 ", 8
 				case analyze.FlagSuspicious:
 					rank = 5
+				case analyze.FlagNotInspected:
+					rank = 4
 				}
 				finding := icon + cell(flagNote(c, fl, d.Now), maxNote)
 				if fl == analyze.FlagMalicious {
@@ -394,7 +397,7 @@ func changeNotes(c analyze.Change, d Data) string {
 // esc makes untrusted text (advisory summaries, file paths) inert inside a
 // Markdown table cell: no formatting, links, HTML or @-mentions.
 func esc(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = inspect.Sanitize(strings.Join(strings.Fields(s), " "))
 	var b strings.Builder
 	for _, r := range s {
 		switch r {
@@ -421,8 +424,8 @@ var autolinks = strings.NewReplacer("://", ":\u200b//", "www.", "www\u200b.", "W
 
 // code renders a name as inline code, which needs no escaping inside.
 func code(s string) string {
-	s = strings.NewReplacer("`", "'", "|", "/", "\n", " ", "\r", " ").Replace(s)
-	return "`" + s + "`"
+	s = strings.NewReplacer("`", "'", "|", "/", "\r", " ", "##[", "# #[").Replace(s)
+	return "`" + inspect.Sanitize(s) + "`"
 }
 
 func pluralVerb(n int, one, many string) string {

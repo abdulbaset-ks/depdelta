@@ -13,114 +13,295 @@ import (
 	"io"
 	"path"
 	"strings"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
 
 // File is one file from a package archive.
 type File struct {
 	// Path is relative to the package root, with forward slashes.
 	Path string
-	// Size is the file's full size; Data may be cut short at Limits.MaxFile.
+	// Size is the file's full size. Data may hold less: see Limits.
 	Size int64
 	Data []byte
 }
 
 // Limits bound how much of an archive is read, so a hostile archive (a zip
 // bomb, millions of files) cannot exhaust memory or time.
+//
+// Only the files the scanner looks at are kept in memory. Of the rest
+// (native binaries, images, data), which make up most of a large package,
+// only the start of an executable is kept.
 type Limits struct {
-	MaxFile  int64 // bytes kept per file
-	MaxTotal int64 // bytes read in total
-	MaxFiles int
+	MaxCode      int64 // bytes kept of a file that can run, or of a manifest
+	MaxFile      int64 // bytes kept of a file that is only searched for names
+	MaxTotalCode int64 // bytes of code and manifests kept in total
+	MaxTotal     int64 // bytes of other files, tests and documentation kept in total
+	MaxFiles     int   // files in the archive
+	MaxRead      int64 // bytes unpacked in total, kept or not
 }
 
-// DefaultLimits are generous for real packages.
-var DefaultLimits = Limits{MaxFile: 2 << 20, MaxTotal: 64 << 20, MaxFiles: 20000}
+// DefaultLimits are generous for real packages: among about 1,800 popular
+// and random npm and PyPI releases, the largest code file is 12 MB and the
+// most code in one package 86 MB.
+var DefaultLimits = Limits{MaxCode: 16 << 20, MaxFile: 2 << 20, MaxTotalCode: 128 << 20, MaxTotal: 64 << 20,
+	MaxFiles: 100_000, MaxRead: 2 << 30}
 
-// ErrTooLarge reports an archive that hit a limit; the files read so far
-// are still returned.
-var ErrTooLarge = errors.New("archive exceeds inspection limits")
+// Contents is what was read of an archive.
+type Contents struct {
+	Files []File
+	// Ecosystem is where the archive comes from.
+	Ecosystem lockfile.Ecosystem
+	// Missed says what could not be read, in plain words. When it is not
+	// empty, a clean scan of Files does not mean a clean package.
+	Missed []string
+}
 
-// ReadTarGz reads a .tgz / .tar.gz / .crate archive.
-func ReadTarGz(data []byte, lim Limits) ([]File, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(data))
+// class is how much the scanner needs of a file.
+type class int
+
+const (
+	classOther  class = iota // nothing but whether it is an executable
+	classNames               // searched for module names
+	classCode                // scanned, or read as a manifest
+	classAuxile              // code in a test, documentation or example folder: scanned only when an install hook runs it
+)
+
+func classify(p string) class {
+	switch {
+	case langOf(p) != langNone:
+		if isAuxiliary(p) {
+			return classAuxile
+		}
+		return classCode
+	case isGypFile(p), isManifest(p):
+		return classCode
+	case npmSearched[strings.ToLower(path.Ext(p))]:
+		return classNames
+	}
+	switch path.Base(p) {
+	case "top_level.txt", "METADATA":
+		return classNames
+	}
+	return classOther
+}
+
+// isManifest reports the files that declare a package's version,
+// dependencies and install scripts.
+func isManifest(p string) bool { return p == "package.json" || p == "PKG-INFO" || p == "Cargo.toml" }
+
+// collector reads files into Contents within the limits.
+type collector struct {
+	out                *Contents
+	lim                Limits
+	code, other, files int64
+}
+
+// errStop ends reading once a limit is hit; the reason is in Missed.
+var errStop = errors.New("inspection limit reached")
+
+func (c *collector) miss(format string, args ...any) {
+	c.out.Missed = append(c.out.Missed, fmt.Sprintf(format, args...))
+}
+
+// add reads one file. p is its path from the package root as far as it is
+// known, which decides how much is kept.
+func (c *collector) add(name, p string, size int64, r io.Reader) error {
+	if c.files++; c.files > int64(c.lim.MaxFiles) {
+		c.miss("the archive holds more than %d files", c.lim.MaxFiles)
+		return errStop
+	}
+	f := File{Path: name, Size: size}
+	head := make([]byte, min(size, sniffLen))
+	n, err := io.ReadFull(r, head)
 	if err != nil {
-		return nil, fmt.Errorf("not a gzip archive: %w", err)
+		return err
+	}
+	head = head[:n]
+	kind := classify(p)
+	if kind == classOther && bytes.HasPrefix(head, []byte("#!")) {
+		kind = classNames
+	}
+	limit, total, max := c.lim.MaxFile, &c.other, c.lim.MaxTotal
+	switch kind {
+	case classOther:
+		if isExecutable(head) && isBinary(head) {
+			f.Data = head
+		}
+		c.out.Files = append(c.out.Files, f)
+		return nil
+	case classCode:
+		limit, total, max = c.lim.MaxCode, &c.code, c.lim.MaxTotalCode
+	case classAuxile:
+		limit = c.lim.MaxCode
+	}
+	// A file that does not fit is kept without its data. The scanner
+	// reports it if it is one it would have scanned.
+	if keep := min(size, limit); *total+keep <= max {
+		buf := bytes.NewBuffer(make([]byte, 0, min(keep, 1<<20)))
+		buf.Write(head[:min(int64(n), keep)])
+		if _, err := io.CopyN(buf, r, keep-int64(buf.Len())); err != nil {
+			return err
+		}
+		*total += keep
+		f.Data = buf.Bytes()
+	}
+	c.out.Files = append(c.out.Files, f)
+	return nil
+}
+
+// sniffLen is enough of a file to tell an executable from data.
+const sniffLen = 512
+
+// cappedReader fails once more than n bytes were read.
+type cappedReader struct {
+	r io.Reader
+	n int64
+}
+
+var errUnpacked = errors.New("unpacks to too much data")
+
+func (c *cappedReader) Read(b []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, errUnpacked
+	}
+	n, err := c.r.Read(b[:min(int64(len(b)), c.n)])
+	c.n -= int64(n)
+	return n, err
+}
+
+// ReadTar reads a .tgz, .tar.gz or .crate archive as it arrives, without
+// holding it in memory. What cannot be read is listed in Contents.Missed.
+func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
+	c := &collector{out: &Contents{Ecosystem: eco}, lim: lim}
+	c.finish(c.tar(r))
+	stripRoot(c.out)
+	return c.out
+}
+
+func (c *collector) tar(r io.Reader) error {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return fmt.Errorf("not a gzip archive: %w", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var files []File
-	var total int64
+	tr := tar.NewReader(&cappedReader{gz, c.lim.MaxRead})
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			break
+			return nil
 		}
 		if err != nil {
-			return files, fmt.Errorf("reading tar: %w", err)
+			return fmt.Errorf("reading tar: %w", err)
 		}
-		if h.Typeflag != tar.TypeReg {
+		switch h.Typeflag {
+		case tar.TypeDir, tar.TypeLink, tar.TypeSymlink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo, tar.TypeXGlobalHeader:
 			continue
 		}
-		if len(files) >= lim.MaxFiles {
-			return files, ErrTooLarge
+		// Every other type is a file to npm ('7', contiguous) or to pip,
+		// whose tar reader unpacks unknown types as regular files.
+		if err := c.add(h.Name, afterRoot(h.Name), h.Size, tr); err != nil {
+			return err
 		}
-		keep := min(h.Size, lim.MaxFile)
-		if total+keep > lim.MaxTotal {
-			return files, ErrTooLarge
-		}
-		buf, err := io.ReadAll(io.LimitReader(tr, keep))
-		if err != nil {
-			return files, fmt.Errorf("reading tar: %w", err)
-		}
-		total += int64(len(buf))
-		files = append(files, File{Path: h.Name, Size: h.Size, Data: buf})
 	}
-	return stripRoot(files), nil
 }
 
-// ReadZip reads a .zip / .whl archive.
-func ReadZip(data []byte, lim Limits) ([]File, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+// ReadZip reads a .zip or .whl archive.
+func ReadZip(r io.ReaderAt, size int64, eco lockfile.Ecosystem, lim Limits) *Contents {
+	c := &collector{out: &Contents{Ecosystem: eco}, lim: lim}
+	c.finish(c.zip(r, size))
+	stripRoot(c.out)
+	return c.out
+}
+
+func (c *collector) zip(r io.ReaderAt, size int64) error {
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
-		return nil, fmt.Errorf("not a zip archive: %w", err)
+		return fmt.Errorf("not a zip archive: %w", err)
 	}
-	var files []File
-	var total int64
+	unread, first := 0, ""
+	left := c.lim.MaxRead
 	for _, f := range zr.File {
-		if f.FileInfo().IsDir() || !f.Mode().IsRegular() {
+		// Like pip, tell a folder by its name alone: file modes in a zip are
+		// only a hint, and a script marked as a link or folder is still
+		// unpacked as a file.
+		if strings.HasSuffix(f.Name, "/") {
 			continue
-		}
-		if len(files) >= lim.MaxFiles {
-			return files, ErrTooLarge
-		}
-		size := int64(f.UncompressedSize64)
-		keep := min(size, lim.MaxFile)
-		if total+keep > lim.MaxTotal {
-			return files, ErrTooLarge
 		}
 		rc, err := f.Open()
-		if err != nil {
-			continue // encrypted or unsupported method
+		if err == nil {
+			// The size in the zip directory may be wrong; the reader checks it
+			// at the end of the file.
+			lr := &cappedReader{rc, left}
+			err = c.add(f.Name, afterRoot(f.Name), int64(f.UncompressedSize64), lr)
+			left = lr.n
+			rc.Close()
 		}
-		buf, err := io.ReadAll(io.LimitReader(rc, keep))
-		rc.Close()
-		if err != nil {
-			continue
+		if errors.Is(err, errStop) || errors.Is(err, errUnpacked) {
+			return err
 		}
-		total += int64(len(buf))
-		files = append(files, File{Path: f.Name, Size: size, Data: buf})
+		if err != nil { // encrypted, an unsupported compression method, or damaged
+			if unread++; first == "" {
+				first = f.Name
+			}
+		}
 	}
-	return stripRoot(files), nil
+	if unread > 0 {
+		more := ""
+		if unread > 1 {
+			more = fmt.Sprintf(" and %d more", unread-1)
+		}
+		c.miss("%s%s cannot be unpacked (damaged, encrypted, or compressed in an unsupported way)", first, more)
+	}
+	return nil
 }
 
-// stripRoot cleans paths and removes a single top-level folder shared by
-// every file ("package/" in npm tarballs, "name-1.0/" in sdists).
-func stripRoot(files []File) []File {
+// finish records why reading stopped early.
+func (c *collector) finish(err error) {
+	switch {
+	case err == nil, errors.Is(err, errStop):
+	case errors.Is(err, errUnpacked):
+		c.miss("the archive unpacks to more than %s", megabytes(c.lim.MaxRead))
+	default:
+		c.miss("the archive cannot be read to the end: %v", err)
+	}
+}
+
+func megabytes(n int64) string { return fmt.Sprintf("%d MB", n>>20) }
+
+// clean makes a path relative, without "..", with forward slashes.
+func clean(p string) string {
+	return path.Clean("/" + strings.ReplaceAll(p, `\`, "/"))[1:]
+}
+
+// afterRoot guesses a file's path from the package root before the whole
+// archive is known: below the first folder, or as it is when a manifest or
+// a file at the top. Only the root manifests depend on it.
+func afterRoot(name string) string {
+	p := clean(name)
+	if _, rest, ok := strings.Cut(p, "/"); ok {
+		return rest
+	}
+	return p
+}
+
+// stripRoot cleans paths and removes the folder that holds the package.
+// npm drops the first folder of every path, whatever its name, so an extra
+// top-level folder cannot move package.json out of sight. Other archives
+// have one folder shared by every file ("name-1.0/" in sdists).
+func stripRoot(c *Contents) {
+	files := c.Files
 	root := ""
 	for i := range files {
-		p := strings.ReplaceAll(files[i].Path, `\`, "/")
-		p = path.Clean("/" + p)[1:] // no "..", no leading slash
+		p := clean(files[i].Path)
 		files[i].Path = p
-		top, _, nested := strings.Cut(p, "/")
+		top, rest, nested := strings.Cut(p, "/")
+		if c.Ecosystem == lockfile.Npm {
+			if nested {
+				files[i].Path = rest
+			}
+			continue
+		}
 		switch {
 		case !nested:
 			root = "\x00" // a file at the top: nothing to strip
@@ -131,10 +312,9 @@ func stripRoot(files []File) []File {
 		}
 	}
 	if root == "" || root == "\x00" {
-		return files
+		return
 	}
 	for i := range files {
 		files[i].Path = strings.TrimPrefix(files[i].Path, root+"/")
 	}
-	return files
 }

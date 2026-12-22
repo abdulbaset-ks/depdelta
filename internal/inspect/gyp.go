@@ -36,6 +36,9 @@ func (s *scanner) nativeBuild(files []File) {
 		if !isGypFile(f.Path) || isBinary(f.Data) {
 			continue
 		}
+		if cutShort(f) {
+			s.missFile(f)
+		}
 		if f.Path == "binding.gyp" {
 			s.meta(RuleNativeBuild, f.Path, "binding.gyp")
 		}

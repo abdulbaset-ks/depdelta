@@ -10,6 +10,7 @@ package inspect
 // logs every sample's verdict, to compare two versions of the rules.
 
 import (
+	"context"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
@@ -20,6 +21,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
 
 func split(key string) string {
@@ -32,7 +36,7 @@ func split(key string) string {
 }
 
 // loadDir reads an unpacked sample, rooted at the package folder.
-func loadDir(t *testing.T, dir string) []File {
+func loadDir(dir string, eco lockfile.Ecosystem) *Contents {
 	root := dir
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -54,8 +58,7 @@ func loadDir(t *testing.T, dir string) []File {
 		}
 		return nil
 	})
-	var files []File
-	var total int64
+	c := &collector{out: &Contents{Ecosystem: eco}, lim: DefaultLimits}
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if d != nil && d.IsDir() && d.Name() == "sources" && p != root {
 			return filepath.SkipDir
@@ -64,27 +67,20 @@ func loadDir(t *testing.T, dir string) []File {
 			return nil
 		}
 		info, _ := d.Info()
-		if total > DefaultLimits.MaxTotal || len(files) >= DefaultLimits.MaxFiles {
-			return filepath.SkipAll
-		}
 		f, err := os.Open(p)
 		if err != nil {
 			return nil
 		}
 		defer f.Close()
-		buf := make([]byte, min(info.Size(), DefaultLimits.MaxFile))
-		n, _ := f.Read(buf)
-		total += int64(n)
 		rel, _ := filepath.Rel(dir, p)
 		norm := filepath.Join(dir, datasetPath(filepath.ToSlash(rel)))
 		rel, err = filepath.Rel(root, norm)
 		if err != nil || strings.HasPrefix(rel, "..") {
 			return nil
 		}
-		files = append(files, File{Path: filepath.ToSlash(rel), Size: info.Size(), Data: buf[:n]})
-		return nil
+		return c.add(filepath.ToSlash(rel), filepath.ToSlash(rel), info.Size(), f)
 	})
-	return files
+	return c.out
 }
 
 // datasetPath undoes an artifact of some dataset samples, where each file
@@ -102,22 +98,34 @@ func datasetPath(p string) string {
 	return p
 }
 
-func loadArchive(t *testing.T, p string) []File {
-	data, err := os.ReadFile(p)
+func loadArchive(t *testing.T, p string, eco lockfile.Ecosystem) *Contents {
+	f, err := os.Open(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var files []File
+	defer f.Close()
 	if strings.HasSuffix(p, ".zip") {
-		files, err = ReadZip(data, DefaultLimits)
-	} else {
-		files, err = ReadTarGz(data, DefaultLimits)
+		info, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReadZip(f, info.Size(), eco, DefaultLimits)
 	}
-	if err != nil && err != ErrTooLarge {
-		t.Logf("%s: %v", filepath.Base(p), err)
-	}
-	return files
+	return ReadTar(f, eco, DefaultLimits)
 }
+
+// inspectSample scans a sample and prints how long it took (with
+// DEPDELTA_EVAL_LIST), to choose limits by.
+func inspectSample(label string, c *Contents) ([]Finding, []string) {
+	start := time.Now()
+	findings, missed := Inspect(context.Background(), c)
+	if d := time.Since(start); listAll && d > time.Second {
+		fmt.Printf("SLOW\t%s\t%.1fs\n", label, d.Seconds())
+	}
+	return findings, missed
+}
+
+var evalEcosystem = map[string]lockfile.Ecosystem{"npm": lockfile.Npm, "pypi": lockfile.PyPI}
 
 // hasCode reports whether a sample ships any non-empty source or script
 // file, so that empty placeholder packages can be counted apart.
@@ -130,7 +138,7 @@ func hasCode(fs []File) bool {
 		}
 		switch strings.ToLower(path.Ext(f.Path)) {
 		case ".js", ".cjs", ".mjs", ".ts", ".py", ".pyw", ".pth", ".sh", ".bat", ".cmd", ".ps1", ".rs", ".node", ".exe", ".dll", ".so":
-			if len(strings.TrimSpace(string(f.Data))) > 0 {
+			if len(strings.TrimSpace(string(f.Data))) > 0 || (f.Data == nil && f.Size > 0) {
 				return true
 			}
 		}
@@ -141,14 +149,21 @@ func hasCode(fs []File) bool {
 type tally struct {
 	name             string
 	total, susp, mal int
+	missed           int // not fully inspected
 	examples         []string
 }
 
 // listAll makes every verdict visible in the log (DEPDELTA_EVAL_LIST).
 var listAll = os.Getenv("DEPDELTA_EVAL_LIST") != ""
 
-func (c *tally) add(level Level, label string, v Verdict, keepExamples bool, wantClean bool) {
+func (c *tally) add(level Level, label string, v Verdict, missed []string, keepExamples bool, wantClean bool) {
 	c.total++
+	if len(missed) > 0 {
+		c.missed++
+		if listAll {
+			fmt.Printf("MISSED\t%s\t%s\t%q\n", c.name, label, missed)
+		}
+	}
 	if listAll {
 		fmt.Printf("VERDICT\t%s\t%s\t%s\t%v\n", c.name, label, level, v.Reasons)
 	}
@@ -167,7 +182,7 @@ func (c *tally) add(level Level, label string, v Verdict, keepExamples bool, wan
 
 func (c *tally) String() string {
 	pct := func(n int) float64 { return 100 * float64(n) / float64(max(c.total, 1)) }
-	return fmt.Sprintf("%-42s n=%4d  flagged=%5.1f%%  malicious=%5.1f%%", c.name, c.total, pct(c.susp), pct(c.mal))
+	return fmt.Sprintf("%-42s n=%4d  flagged=%5.1f%%  malicious=%5.1f%%  not fully inspected=%d", c.name, c.total, pct(c.susp), pct(c.mal), c.missed)
 }
 
 func TestEvaluate(t *testing.T) {
@@ -199,13 +214,14 @@ func TestEvaluate(t *testing.T) {
 			if !in(string(src)) {
 				continue
 			}
-			fs := loadDir(t, d)
-			v := Assess(Scan(fs))
+			fs := loadDir(d, evalEcosystem[strings.Split(grp, "/")[0]])
+			findings, missed := inspectSample(d, fs)
+			v := Assess(findings)
 			target := c
-			if !hasCode(fs) {
+			if !hasCode(fs.Files) {
 				target = noCode[strings.Split(grp, "/")[0]]
 			}
-			target.add(v.Level, strings.TrimSpace(string(src)), v, show, false)
+			target.add(v.Level, strings.TrimSpace(string(src)), v, missed, show, false)
 		}
 		tallies = append(tallies, c)
 	}
@@ -225,8 +241,10 @@ func TestEvaluate(t *testing.T) {
 			if !in(string(src)) {
 				continue
 			}
-			v := Compare(Scan(loadArchive(t, p)), Scan(loadDir(t, d)))
-			c.add(v.Level, strings.TrimSpace(string(src)), v, show, false)
+			old, _ := inspectSample(p, loadArchive(t, p, evalEcosystem[eco]))
+			findings, missed := inspectSample(d, loadDir(d, evalEcosystem[eco]))
+			v := Compare(old, findings)
+			c.add(v.Level, strings.TrimSpace(string(src)), v, missed, show, false)
 		}
 		tallies = append(tallies, c)
 	}
@@ -248,12 +266,13 @@ func TestEvaluate(t *testing.T) {
 			if !in(name) {
 				continue
 			}
-			nf := Scan(loadArchive(t, p))
+			nf, missed := inspectSample(fname, loadArchive(t, p, evalEcosystem[eco]))
 			v := Assess(nf)
-			cNew.add(v.Level, fname, v, show, true)
+			cNew.add(v.Level, fname, v, missed, show, true)
 			if pp, ok := prevByName[name]; ok {
-				v := Compare(Scan(loadArchive(t, pp)), nf)
-				cUp.add(v.Level, fname, v, show, true)
+				old, _ := inspectSample(pp, loadArchive(t, pp, evalEcosystem[eco]))
+				v := Compare(old, nf)
+				cUp.add(v.Level, fname, v, missed, show, true)
 			}
 		}
 		tallies = append(tallies, cNew, cUp)
@@ -268,8 +287,9 @@ func TestEvaluate(t *testing.T) {
 			if !in(fname) {
 				continue
 			}
-			v := Assess(Scan(loadArchive(t, p)))
-			c.add(v.Level, fname, v, show, true)
+			findings, missed := inspectSample(fname, loadArchive(t, p, evalEcosystem[eco]))
+			v := Assess(findings)
+			c.add(v.Level, fname, v, missed, show, true)
 		}
 		tallies = append(tallies, c)
 	}

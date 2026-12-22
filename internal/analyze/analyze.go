@@ -5,6 +5,7 @@ package analyze
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ const (
 	// FlagSuspicious: the new version's code does something risky that
 	// deserves a human look.
 	FlagSuspicious Flag = "suspicious-code"
+	// FlagNotInspected: code of a new version was not inspected, or not
+	// all of it, so nothing says it is clean. Change.NotInspected has the
+	// versions and reasons.
+	FlagNotInspected Flag = "not-inspected"
 	// FlagTyposquat: a new package whose name imitates a popular package.
 	FlagTyposquat Flag = "typosquat"
 	// FlagProvenanceLost: the previous version was published from CI with
@@ -62,7 +67,7 @@ const (
 )
 
 // AllFlags lists every flag, in display order.
-var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagNonRegistry, FlagInstallScript,
+var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagNotInspected, FlagProvenanceLost, FlagNonRegistry, FlagInstallScript,
 	FlagRecent, FlagNewPublisher, FlagLicenseDenied, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
@@ -97,9 +102,15 @@ type Change struct {
 	License         string     `json:"license,omitempty"`
 	PreviousLicense string     `json:"previous_license,omitempty"`
 	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	// Versions has the metadata of each new version when the change adds
+	// more than one. The fields above are those of the newest.
+	Versions []VersionInfo `json:"versions,omitempty"`
 	// Inspection is the code inspection verdict of the new version, set
 	// when it is not clean.
 	Inspection *Inspection `json:"inspection,omitempty"`
+	// NotInspected lists the new registry versions that code inspection was
+	// asked for and could not, or not fully, do.
+	NotInspected []NotInspected `json:"not_inspected,omitempty"`
 	// Typosquat names the popular package a new package's name imitates.
 	Typosquat *typo.Match `json:"typosquat,omitempty"`
 	// Publisher and PreviousPublisher are the accounts that published the
@@ -124,9 +135,24 @@ type Change struct {
 	fixer func([]Vuln) *PackageFix
 }
 
-// Inspection summarizes what code inspection found in a new version.
+// VersionInfo is what the registry says about one new version, with the
+// flags that follow from it.
+type VersionInfo struct {
+	Version         string     `json:"version"`
+	License         string     `json:"license,omitempty"`
+	PreviousLicense string     `json:"previous_license,omitempty"`
+	PublishedAt     *time.Time `json:"published_at,omitempty"`
+	Flags           []Flag     `json:"flags,omitempty"`
+}
+
+// HasFlag reports whether the version carries f.
+func (v VersionInfo) HasFlag(f Flag) bool { return slices.Contains(v.Flags, f) }
+
+// Inspection summarizes what code inspection found in a new version: the
+// most alarming one when the change adds several.
 type Inspection struct {
 	Level   inspect.Level `json:"level"`
+	Version string        `json:"version,omitempty"`
 	Reasons []string      `json:"reasons"`
 	// Findings are evidence, at most a few per change.
 	Findings []inspect.Finding `json:"findings,omitempty"`
@@ -182,7 +208,7 @@ type Options struct {
 	MinAge time.Duration
 	// Registry, when set, enables code inspection of new versions.
 	Registry *registry.Client
-	// MaxInspect caps how many changes are inspected (0 means 200).
+	// MaxInspect caps how many new versions are inspected (0 means 200).
 	MaxInspect int
 	// Now is the current time; tests override it.
 	Now func() time.Time
@@ -193,6 +219,11 @@ type work struct {
 	change diff.Change
 	// kept are versions present before and after.
 	kept []lockfile.Package
+}
+
+// before lists the versions present before the change.
+func (w work) before() []lockfile.Package {
+	return append(append([]lockfile.Package{}, w.change.Gone...), w.kept...)
 }
 
 // Run analyzes every input.
@@ -247,14 +278,16 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		}
 	}
 
-	// Metadata for new versions and the newest previous version.
+	// Metadata for new versions and the ones they are compared with.
 	var meta map[string]depsdev.Info
 	if opts.DepsDev != nil {
 		var q []lockfile.Package
 		for _, w := range all {
 			q = append(q, fromRegistry(w.change.New)...)
-			if prev, ok := newestOld(w); ok && prev.Source == "" {
-				q = append(q, prev)
+			for _, p := range w.change.New {
+				if prev, ok := closestOlder(w.before(), p); ok {
+					q = append(q, fromRegistry([]lockfile.Package{prev})...)
+				}
 			}
 		}
 		var failed int
@@ -368,6 +401,9 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 			out.Flags = append(out.Flags, FlagSuspicious)
 		}
 	}
+	if len(out.NotInspected) > 0 {
+		out.Flags = append(out.Flags, FlagNotInspected)
+	}
 	if len(out.Introduced) > 0 {
 		out.Flags = append(out.Flags, FlagVulnerable)
 	}
@@ -379,7 +415,7 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 	}
 	// Install scripts: known from npm lockfiles.
 	hadScript := false
-	for _, p := range append(append([]lockfile.Package{}, c.Gone...), w.kept...) {
+	for _, p := range w.before() {
 		hadScript = hadScript || p.InstallScript
 	}
 	for _, p := range c.New {
@@ -388,26 +424,18 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 			break
 		}
 	}
-	if len(c.New) > 0 {
-		newest := c.New[0]
-		info, hasInfo := meta[depsdev.Key(newest)]
-		out.License = license(newest, info)
-		if hasInfo && !info.PublishedAt.IsZero() {
-			t := info.PublishedAt.UTC()
-			out.PublishedAt = &t
-			if minAge > 0 && now.Sub(t) < minAge {
-				out.Flags = append(out.Flags, FlagRecent)
-			}
+	for i, p := range c.New {
+		v := versionInfo(w, p, meta, minAge, now)
+		if i == 0 {
+			out.License, out.PreviousLicense, out.PublishedAt = v.License, v.PreviousLicense, v.PublishedAt
 		}
-		if prev, ok := newestOld(w); ok {
-			prevLicense := license(prev, meta[depsdev.Key(prev)])
-			if out.License != "" && prevLicense != "" && normLicense(out.License) != normLicense(prevLicense) {
-				out.PreviousLicense = prevLicense
-				out.Flags = append(out.Flags, FlagLicenseChanged)
-			}
+		if len(c.New) > 1 {
+			out.Versions = append(out.Versions, v)
 		}
-		if hasInfo && info.Deprecated {
-			out.Flags = append(out.Flags, FlagDeprecated)
+		for _, f := range v.Flags {
+			if !out.HasFlag(f) {
+				out.Flags = append(out.Flags, f)
+			}
 		}
 	}
 	if c.Kind == diff.Upgraded && majorBump(c) {
@@ -441,19 +469,37 @@ func majorBump(c diff.Change) bool {
 	return diff.IsMajorBump(c.From[0], c.To[0])
 }
 
-// newestOld returns the newest version present before the change, for
-// comparing licenses. Only meaningful when the package existed before.
-func newestOld(w work) (lockfile.Package, bool) {
-	if len(w.change.From) == 0 || len(w.change.New) == 0 {
-		return lockfile.Package{}, false
+// versionInfo judges the metadata of one new version. The license is compared
+// with that of the closest older version, so that updating two major lines at
+// once does not compare one with the other.
+func versionInfo(w work, p lockfile.Package, meta map[string]depsdev.Info, minAge time.Duration, now time.Time) VersionInfo {
+	// The registry package of that name is not what a git or URL source installs.
+	lookup := func(p lockfile.Package) depsdev.Info {
+		if p.Source != "" {
+			return depsdev.Info{}
+		}
+		return meta[depsdev.Key(p)]
 	}
-	v := w.change.From[0]
-	for _, p := range append(append([]lockfile.Package{}, w.change.Gone...), w.kept...) {
-		if p.Version == v {
-			return p, true
+	info := lookup(p)
+	v := VersionInfo{Version: p.Version, License: license(p, info)}
+	if !info.PublishedAt.IsZero() {
+		t := info.PublishedAt.UTC()
+		v.PublishedAt = &t
+		if minAge > 0 && now.Sub(t) < minAge {
+			v.Flags = append(v.Flags, FlagRecent)
 		}
 	}
-	return lockfile.Package{}, false
+	if prev, ok := closestOlder(w.before(), p); ok {
+		old := license(prev, lookup(prev))
+		if v.License != "" && old != "" && normLicense(v.License) != normLicense(old) {
+			v.PreviousLicense = old
+			v.Flags = append(v.Flags, FlagLicenseChanged)
+		}
+	}
+	if info.Deprecated {
+		v.Flags = append(v.Flags, FlagDeprecated)
+	}
+	return v
 }
 
 // license prefers what the registry says (through deps.dev): the license

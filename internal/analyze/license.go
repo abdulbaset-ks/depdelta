@@ -127,7 +127,18 @@ func (r *Result) ApplyLicensePolicy(p LicensePolicy) {
 	for fi := range r.Files {
 		for ci := range r.Files[fi].Changes {
 			c := &r.Files[fi].Changes[ci]
-			if len(c.To) == 0 || c.License == "" || c.HasFlag(FlagLicenseDenied) || p.Accepts(c.License) {
+			if len(c.To) == 0 || c.HasFlag(FlagLicenseDenied) {
+				continue
+			}
+			denied := c.License != "" && !p.Accepts(c.License)
+			for vi := range c.Versions {
+				if v := &c.Versions[vi]; v.License != "" && !p.Accepts(v.License) {
+					v.Flags = append(v.Flags, FlagLicenseDenied)
+					sortFlags(v.Flags)
+					denied = true
+				}
+			}
+			if !denied {
 				continue
 			}
 			c.Flags = append(c.Flags, FlagLicenseDenied)

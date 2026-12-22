@@ -237,7 +237,7 @@ func TestSARIF(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "old", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/old/pnpm-lock.yaml"))
 	write(t, filepath.Join(dir, "new", "pnpm-lock.yaml"), fixture(t, "pnpm-v9/new/pnpm-lock.yaml"))
-	api := fakeAPIs(t)
+	api := append(fakeAPIs(t), "--no-inspect") // only the vulnerability is of interest
 	type sarif struct {
 		Version string
 		Runs    []struct {
