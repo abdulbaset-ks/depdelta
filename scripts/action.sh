@@ -45,6 +45,13 @@ if [[ -z "$base" ]]; then
 fi
 for rev in "$base" "${INPUT_HEAD:-}"; do
   [[ -z "$rev" ]] && continue
+  # A revision can come from the pull request (a branch name). git would read
+  # one that starts with "-" as an option, and a line break would let it write
+  # workflow commands to the log.
+  if [[ "$rev" == -* || "$rev" =~ [[:cntrl:]] ]]; then
+    echo "::error::Invalid revision in the 'base' or 'head' input."
+    exit 2
+  fi
   if ! git cat-file -e "$rev^{commit}" 2>/dev/null; then
     log "fetching $rev"
     git fetch --no-tags --quiet --depth=1 origin "$rev" ||
@@ -103,8 +110,12 @@ cat "$report" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 # ---- pull request comment ----
 if [[ "${INPUT_COMMENT:-true}" == "true" && -n "${PR_NUMBER:-}" ]]; then
   marker='<!-- depdelta -->'
+  # Only touch a comment this token's own account wrote. Anyone can post one
+  # that starts with the marker, and could edit a report written into it.
+  me="$(gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>/dev/null || true)"
+  [[ "$me" =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]] || me='github-actions[bot]'
   existing="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
-    --jq ".[] | select(.body | startswith(\"$marker\")) | .id" 2>/dev/null | head -n 1 || true)"
+    --jq ".[] | select(.user.login == \"$me\" and (.body | startswith(\"$marker\"))) | .id" 2>/dev/null | head -n 1 || true)"
   if grep -q "^No lockfile changes found\.$" "$report" && [[ -z "$existing" ]]; then
     log "no lockfile changes; not commenting"
   elif [[ -n "$existing" ]] && gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F "body=@$report" 2>/dev/null; then
