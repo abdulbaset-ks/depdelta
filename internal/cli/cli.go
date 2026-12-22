@@ -312,7 +312,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(env.Dir, path)
 		}
-		if file, err = createReport(path); err != nil {
+		if file, err = createReport(path, env.Dir); err != nil {
 			return 0, err
 		}
 		defer file.Close()
@@ -359,7 +359,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 // writeSARIF writes the extra SARIF report asked for with --sarif, so one
 // run can make both a readable report and a Code Scanning upload.
 func writeSARIF(path, dir string, data report.Data) error {
-	f, err := createReport(absPath(path, dir))
+	f, err := createReport(absPath(path, dir), dir)
 	if err != nil {
 		return err
 	}
@@ -373,7 +373,11 @@ func writeSARIF(path, dir string, data report.Data) error {
 // createReport creates or truncates a report file. It refuses a path that
 // is a symbolic link or not a regular file: in CI the work tree is the
 // pull request's, and a link it plants there must not redirect the write.
-func createReport(path string) (*os.File, error) {
+// The same goes for a folder on the way there.
+func createReport(path, dir string) (*os.File, error) {
+	if leavesDir(dir, path) {
+		return nil, fmt.Errorf("refusing to write %s: its folder is a symbolic link that leaves %s", path, dir)
+	}
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("refusing to write %s: it is a symbolic link or not a regular file", path)
 	}
@@ -533,20 +537,27 @@ func isStream(path string) bool {
 	return err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeCharDevice) != 0
 }
 
-// insideDir refuses a path that is written as inside dir but leaves it
-// through a symbolic link to a folder.
+// insideDir refuses to read a path for which leavesDir is true.
 func insideDir(dir, path string) error {
+	if leavesDir(dir, path) {
+		return fmt.Errorf("refusing to read %s: its folder is a symbolic link that leaves %s", path, dir)
+	}
+	return nil
+}
+
+// leavesDir reports whether a path that is written as inside dir leaves it
+// through a symbolic link to a folder.
+func leavesDir(dir, path string) bool {
 	within := func(base, p string) bool {
 		rel, err := filepath.Rel(base, p)
 		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
 	parent := filepath.Dir(path)
 	if within(dir, parent) && !within(realPath(dir), realPath(parent)) {
-		if _, err := os.Stat(parent); err == nil {
-			return fmt.Errorf("refusing to read %s: its folder is a symbolic link that leaves %s", path, dir)
-		}
+		_, err := os.Stat(parent)
+		return err == nil
 	}
-	return nil
+	return false
 }
 
 func parsePair(path string, format lockfile.Format, oldData, newData []byte) (analyze.Input, error) {
