@@ -21,6 +21,7 @@ func FuzzParse(f *testing.F) {
 		"sources/uv/uv.lock", "sources/gemfile/Gemfile.lock", "sources/composer/composer.lock",
 	}
 	formats := Formats()
+	f.Add(uint8(slices.Index(formats, string(FormatYarn))), []byte("\"0\":\n  resolved 0")) // no name
 	for _, s := range seeds {
 		// Feed each seed to its own parser: which indexes formats.
 		format, ok := Detect(s)

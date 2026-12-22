@@ -332,8 +332,12 @@ func markUnreadable(pkgs []Package, eco Ecosystem) {
 		case eco == Npm && p.Source == "" && !npmExact.MatchString(p.Version):
 			why = "not an exact version"
 		}
-		if why != "" && !strings.HasPrefix(p.Source, Unreadable) {
-			u := unreadable(p.Name, p.Version, why, p.Source)
+		if why != "" {
+			detail := p.Source
+			if strings.HasPrefix(p.Source, Unreadable) {
+				detail = "" // it has a reason already
+			}
+			u := unreadable(p.Name, p.Version, why, detail)
 			p.Name, p.Version = u.Name, u.Version
 			if p.Source == "" {
 				p.Source = u.Source // else it is known where the entry leads
