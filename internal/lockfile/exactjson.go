@@ -106,12 +106,21 @@ func tomlDepth(data []byte) int {
 			if bytes.HasPrefix(data[i:], []byte{c, c, c}) {
 				end = []byte{c, c, c}
 			}
-			for i += len(end); i < len(data) && (data[i] != c || !bytes.HasPrefix(data[i:], end)); i++ {
-				if c == '"' && data[i] == '\\' {
-					i++
+			for i += len(end); ; {
+				n := bytes.Index(data[i:], end)
+				if n < 0 {
+					return deepest
+				}
+				slashes := 0
+				for c == '"' && slashes < n && data[i+n-slashes-1] == '\\' {
+					slashes++
+				}
+				i += n + 1
+				if slashes%2 == 0 {
+					break
 				}
 			}
-			i += len(end) - 1
+			i += len(end) - 2
 			for n := 0; n < 2 && len(end) == 3 && i+1 < len(data) && data[i+1] == c; n++ {
 				i++ // one or two more quotes belong to the string
 			}

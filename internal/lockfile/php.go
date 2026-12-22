@@ -167,12 +167,15 @@ var composerVariable = regexp.MustCompile(`%[a-z]+%`)
 // code host leads to, as https://host/owner/name in lower case. It returns ""
 // for other hosts, such as mirrors with a layout of their own.
 func repository(u string) string {
-	u = strings.ToLower(gitURL(normalRef(composerVariable.ReplaceAllString(u, "x"))))
+	if strings.Contains(u, "%") {
+		u = composerVariable.ReplaceAllString(u, "x")
+	}
+	u = strings.ToLower(gitURL(normalRef(u)))
 	host := SourceHost(u)
-	segs, ok := SourceSegments(u)
 	if !packagistHosts[host] || strings.HasSuffix(host, "packagist.org") {
 		return ""
 	}
+	segs, ok := SourceSegments(u)
 	switch {
 	case !ok:
 		// GitLab writes owner%2fname, and nothing else needs an encoded slash.

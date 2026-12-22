@@ -60,7 +60,7 @@ func normalRef(ref string) string {
 	if plainRef(ref) {
 		return ref
 	}
-	ref = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(ref)
+	ref = urlSkipped.Replace(ref)
 	ref = strings.TrimFunc(ref, func(r rune) bool { return r <= ' ' })
 	scheme := refScheme(ref)
 	if scheme == "" {
@@ -78,19 +78,23 @@ func normalRef(ref string) string {
 	return scheme + ":" + rest
 }
 
-// plainRef quickly recognizes a URL that normalRef would leave as it is.
+// plainRef quickly recognizes text that normalRef would leave as it is: a
+// well-formed https URL, or anything that is no URL.
 func plainRef(ref string) bool {
-	rest, ok := strings.CutPrefix(ref, "https://")
-	if !ok || rest == "" || rest[0] == '/' {
+	rest, url := strings.CutPrefix(ref, "https://")
+	if url && (rest == "" || rest[0] == '/') {
 		return false
 	}
 	for i := range len(rest) {
-		if rest[i] <= ' ' || rest[i] == '\\' {
+		if c := rest[i]; c <= ' ' || c == '\\' && url || c == ':' && !url {
 			return false
 		}
 	}
 	return true
 }
+
+// urlSkipped are the characters URL parsers drop wherever they are.
+var urlSkipped = strings.NewReplacer("\t", "", "\n", "", "\r", "")
 
 // refScheme returns the scheme of a reference in lower case, or "" when it
 // has none. A single letter is a Windows drive.
