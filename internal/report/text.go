@@ -58,7 +58,7 @@ func Text(w io.Writer, d Data, o TextOptions) error {
 	b := &strings.Builder{}
 	r := d.Result
 	if len(r.Files) == 0 {
-		fmt.Fprintln(b, "No lockfile changes found.")
+		fmt.Fprintln(b, noFiles(r))
 	}
 	for i, f := range r.Files {
 		if i > 0 {
@@ -177,6 +177,8 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 		put(b, "%sSummary:%s %s in %s (%s)\n", p.bold, p.reset, plural(s.Changes, "change"), plural(s.Files, "file"), kindCounts(s.ByKind))
 	}
 	switch {
+	case len(r.Files) == 0 && len(r.Unread) > 0:
+		put(b, "  %svulnerabilities: not checked%s\n", p.dim, p.reset)
 	case !r.VulnsChecked:
 		put(b, "  %svulnerabilities: not checked (offline)%s\n", p.dim, p.reset)
 	case s.IntroducedTotal > 0:
@@ -207,6 +209,9 @@ func writeTextSummary(b *strings.Builder, d Data, p palette) {
 	}
 	if !r.MetadataChecked && r.VulnsChecked {
 		put(b, "  %slicense, age and deprecation checks: skipped%s\n", p.dim, p.reset)
+	}
+	if n := unreadNote(r); n != "" {
+		put(b, "  %swarning: %s%s\n", p.yellow+p.bold, n, p.reset)
 	}
 	for _, n := range r.Notes {
 		put(b, "  %snote: %s%s\n", p.yellow, n, p.reset)

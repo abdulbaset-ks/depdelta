@@ -22,6 +22,9 @@ type Info struct {
 	Licenses    []string
 	PublishedAt time.Time
 	Deprecated  bool
+	// Failed is true when the lookup ended in an error, so nothing is known,
+	// not even whether deps.dev has the version.
+	Failed bool
 }
 
 // Client talks to deps.dev.
@@ -56,7 +59,8 @@ type versionResponse struct {
 
 // Lookup fetches metadata for every package, keyed by Key(pkg). Packages
 // deps.dev does not know are left out. Metadata is best effort: individual
-// lookup failures are counted in failed rather than returned as an error.
+// lookup failures are marked and counted in failed rather than returned as an
+// error.
 func (c *Client) Lookup(ctx context.Context, pkgs []lockfile.Package) (out map[string]Info, failed int) {
 	out = make(map[string]Info, len(pkgs))
 	var mu sync.Mutex
@@ -90,6 +94,7 @@ func (c *Client) Lookup(ctx context.Context, pkgs []lockfile.Package) (out map[s
 			}
 			if err != nil {
 				failed++
+				out[Key(p)] = Info{Failed: true}
 				return
 			}
 			info := Info{Licenses: cleanLicenses(r.Licenses), Deprecated: r.IsDeprecated}

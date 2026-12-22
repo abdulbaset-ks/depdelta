@@ -142,7 +142,7 @@ var flagRules = map[analyze.Flag]flagRule{
 		"A new or updated package runs a script at install time, which can execute any code on developer machines and in CI.",
 		"note", "3.0", []string{"security", "supply-chain"}},
 	analyze.FlagRecent: {"RecentRelease", "Version published very recently",
-		"The new version was published within the --min-age window. Most malicious releases are found and removed within days.",
+		"The new version was published within the --min-age window, or is public but too new for deps.dev to know. Most malicious releases are found and removed within days.",
 		"note", "2.0", []string{"security", "supply-chain"}},
 	analyze.FlagLicenseDenied: {"LicenseDenied", "License not accepted by the repository config",
 		"A new or updated package has a license that the licenses section of .depdelta.yml does not accept.",

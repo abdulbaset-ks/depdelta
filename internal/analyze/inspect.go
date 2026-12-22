@@ -55,7 +55,9 @@ type scanned struct {
 	publisher          string
 	provenance         bool
 	wheels, wheelsRead int
-	err                error // nothing could be inspected
+	known              bool      // the registry has this version
+	publishedAt        time.Time // when the registry says so (PyPI)
+	err                error     // nothing could be inspected
 }
 
 // inspectHook lets tests make a step of the inspection fail.
@@ -220,7 +222,8 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 	if err != nil {
 		return &scanned{err: err}
 	}
-	s = &scanned{publisher: rel.Publisher, provenance: rel.Provenance, wheels: rel.Wheels, wheelsRead: rel.WheelsRead}
+	s = &scanned{publisher: rel.Publisher, provenance: rel.Provenance, wheels: rel.Wheels, wheelsRead: rel.WheelsRead,
+		known: rel.Listed, publishedAt: rel.PublishedAt}
 	var failure error
 	for _, a := range rel.Archives {
 		missed := read[a.Name].missed
@@ -241,7 +244,7 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 		}
 	}
 	if len(s.archives) == 0 {
-		return &scanned{err: failure, missed: s.missed}
+		return &scanned{err: failure, missed: s.missed, known: s.known, publishedAt: s.publishedAt}
 	}
 	return s
 }

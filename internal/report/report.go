@@ -64,6 +64,29 @@ func Summarize(r *analyze.Result) Summary {
 	return s
 }
 
+// noFiles says why a report lists no lockfile.
+func noFiles(r *analyze.Result) string {
+	if len(r.Unread) > 0 {
+		return "No lockfile was compared."
+	}
+	return "No lockfile changes found."
+}
+
+// unreadNote warns about changed lockfiles that could not be read, or is "".
+func unreadNote(r *analyze.Result) string {
+	n := len(r.Unread)
+	if n == 0 {
+		return ""
+	}
+	names := r.Unread
+	more := ""
+	if n > 5 {
+		names, more = names[:5], fmt.Sprintf(" and %d more", n-5)
+	}
+	return plural(n, "changed lockfile") + " could not be read, so nothing in " + map[bool]string{true: "it", false: "them"}[n == 1] +
+		" was checked: " + strings.Join(names, ", ") + more
+}
+
 // attention reports whether a change deserves a reviewer's eye. A major
 // version bump alone is informational.
 func attention(c analyze.Change) bool {
@@ -270,7 +293,7 @@ func metadataNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 			if v.PublishedAt != nil {
 				return "published " + age(now, *v.PublishedAt)
 			}
-			return "published very recently"
+			return "publish date unknown: the version is public but deps.dev does not have it yet, so it is probably very new"
 		case analyze.FlagLicenseDenied:
 			return fmt.Sprintf("license %s is not allowed by the repository config", v.License)
 		case analyze.FlagLicenseChanged:

@@ -112,7 +112,7 @@ the upload fails there; the comment fallback and job summary still work.
 | `non-registry` | warning | 5.0 | A new or changed package comes from a git repository, a URL, a local archive or a folder outside the repository. The result's `sources` property lists them. |
 | `new-publisher` | note | 3.0 | A different npm account published the new version. |
 | `install-script` | note | 3.0 | A new or updated package runs code at install time (an npm install script or a Composer plugin). |
-| `recent` | note | 2.0 | The version was published within `--min-age`. |
+| `recent` | note | 2.0 | The version was published within `--min-age`, or is public but too new for deps.dev to know. |
 | `license-changed` | note | | The declared license differs from the previous version. |
 | `deprecated` | note | | The version is deprecated by its maintainers. |
 | `license-denied` | warning | | The license is not accepted by the repository config. |

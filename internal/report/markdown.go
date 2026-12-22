@@ -54,9 +54,13 @@ func renderMarkdown(d Data, rowLimit int) string {
 		fmt.Fprintf(b, "> [!WARNING]\n> **Policy changed:** %s.\n\n", esc(n))
 	}
 
+	if n := unreadNote(r); n != "" {
+		fmt.Fprintf(b, "> [!WARNING]\n> **Not checked:** %s.\n\n", esc(shortLine(n, maxNote)))
+	}
+
 	if s.Changes == 0 {
 		if len(r.Files) == 0 {
-			b.WriteString("No lockfile changes found.\n\n")
+			b.WriteString(noFiles(r) + "\n\n")
 		} else {
 			b.WriteString("Lockfiles changed, but no dependency versions did.\n\n")
 		}

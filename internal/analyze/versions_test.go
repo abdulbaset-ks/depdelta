@@ -27,7 +27,7 @@ func TestMetadataOfEveryNewVersion(t *testing.T) {
 	w := work{change: diff.Change{Name: "p", Ecosystem: lockfile.Npm, Kind: diff.Changed, From: []string{"2.0.0", "1.0.0"}, To: []string{"2.0.1", "1.0.1"},
 		New: []lockfile.Package{pkg("2.0.1"), pkg("1.0.1")}, Gone: []lockfile.Package{pkg("2.0.0"), pkg("1.0.0")}}}
 	c := Change{Name: "p", To: w.change.To}
-	enrich(&c, w, meta, 72*time.Hour, now)
+	enrich(&c, w, meta, &ageCheck{minAge: 72 * time.Hour, now: now, meta: meta})
 	if want := []Flag{FlagRecent, FlagLicenseChanged, FlagDeprecated}; !reflect.DeepEqual(c.Flags, want) {
 		t.Errorf("flags %v, want %v", c.Flags, want)
 	}

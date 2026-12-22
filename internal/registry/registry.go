@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/abdulbaset-ks/depdelta/internal/httpx"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -81,6 +82,11 @@ type Release struct {
 	// Provenance is true when the version was published from a CI system
 	// with a verifiable build record (npm provenance or trusted publishing).
 	Provenance bool
+	// Listed is true when the registry answered that it has the version.
+	Listed bool
+	// PublishedAt is when the newest file of the version was uploaded, when
+	// the registry says so (PyPI).
+	PublishedAt time.Time
 }
 
 // Client downloads archives.
@@ -125,6 +131,8 @@ func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Arc
 				}
 				a.Err = ErrMissing
 			}
+			// crates.io is only asked for the archive.
+			r.Listed = r.Listed || a.Err == nil || errors.Is(a.Err, httpx.ErrTooLarge)
 		}
 	}
 	return r, nil
@@ -179,7 +187,7 @@ func (c *Client) npm(ctx context.Context, p lockfile.Package) (*Release, error) 
 	if v.Dist.Tarball == "" {
 		return nil, fmt.Errorf("%s@%s: no tarball in registry metadata", p.Name, p.Version)
 	}
-	a := &Release{Archives: []Archive{{Name: p.Name + "-" + p.Version + ".tgz", Platform: Source, url: v.Dist.Tarball, sha512: npmSHA512(v.Dist.Integrity)}}}
+	a := &Release{Listed: true, Archives: []Archive{{Name: p.Name + "-" + p.Version + ".tgz", Platform: Source, url: v.Dist.Tarball, sha512: npmSHA512(v.Dist.Integrity)}}}
 	if v.NpmUser != nil {
 		a.Publisher = v.NpmUser.Name
 		a.Provenance = v.NpmUser.TrustedPublisher != nil
@@ -206,6 +214,7 @@ type pypiFile struct {
 	Filename    string            `json:"filename"`
 	URL         string            `json:"url"`
 	Digests     map[string]string `json:"digests"`
+	Uploaded    string            `json:"upload_time_iso_8601"`
 }
 
 func (f pypiFile) archive() Archive {
@@ -232,9 +241,12 @@ func (c *Client) pypi(ctx context.Context, p lockfile.Package) (*Release, error)
 	if err := c.HTTP.Do(ctx, "GET", c.PyPIURL+"/pypi/"+url.PathEscape(p.Name)+"/"+url.PathEscape(p.Version)+"/json", nil, &meta); err != nil {
 		return nil, err
 	}
-	r := &Release{}
+	r := &Release{Listed: true}
 	var wheels []pypiFile
 	for _, f := range meta.URLs {
+		if t, err := time.Parse(time.RFC3339, f.Uploaded); err == nil && t.After(r.PublishedAt) {
+			r.PublishedAt = t
+		}
 		switch f.PackageType {
 		case "sdist":
 			r.Archives = append(r.Archives, f.archive())

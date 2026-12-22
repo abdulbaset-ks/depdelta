@@ -189,6 +189,12 @@ type Result struct {
 	// ConfigChanges say when the change itself adds, edits or deletes the
 	// config that judged it. Reports show them first.
 	ConfigChanges []string `json:"config_changes,omitempty"`
+	// AgeUnchecked lists new versions whose publish date could not be looked
+	// up because of an error. They fail a policy that lists FlagRecent.
+	AgeUnchecked []string `json:"-"`
+	// Unread lists changed lockfiles that could not be parsed. Nothing in
+	// them was checked, so they fail every policy.
+	Unread []string `json:"unread_lockfiles,omitempty"`
 	// Ignored lists findings suppressed by the repository config.
 	Ignored []Ignored `json:"ignored,omitempty"`
 }
@@ -304,6 +310,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		res.Notes = append(res.Notes, notes...)
 	}
 
+	ages := &ageCheck{minAge: opts.MinAge, now: now(), meta: meta, inspected: inspected}
 	verdictFailed := 0
 	for _, w := range all {
 		c := w.change
@@ -333,7 +340,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 				verdictFailed++
 			}
 		}
-		enrich(&out, w, meta, opts.MinAge, now())
+		enrich(&out, w, meta, ages)
 		res.Files[w.file].Changes = append(res.Files[w.file].Changes, out)
 	}
 	if verdictFailed > 0 {
@@ -342,6 +349,13 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 			what = "1 change, which has"
 		}
 		res.Notes = append(res.Notes, "the code inspector failed to judge "+what+" no inspection verdict; please report this")
+	}
+	res.Notes = append(res.Notes, ages.notes()...)
+	res.AgeUnchecked = ages.failed
+	// Canceled lookups count as failed ones, so a run that was interrupted
+	// looks like a complete one from here.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return res, nil
 }
@@ -392,7 +406,7 @@ func classifyVulns(w work, vulns map[string][]osv.Vuln) (introduced, remaining, 
 	return introduced, remaining, resolved
 }
 
-func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Duration, now time.Time) {
+func enrich(out *Change, w work, meta map[string]depsdev.Info, ages *ageCheck) {
 	c := w.change
 	if out.Inspection != nil {
 		if out.Inspection.Level == inspect.Malicious {
@@ -425,7 +439,7 @@ func enrich(out *Change, w work, meta map[string]depsdev.Info, minAge time.Durat
 		}
 	}
 	for i, p := range c.New {
-		v := versionInfo(w, p, meta, minAge, now)
+		v := versionInfo(w, p, meta, ages)
 		if i == 0 {
 			out.License, out.PreviousLicense, out.PublishedAt = v.License, v.PreviousLicense, v.PublishedAt
 		}
@@ -472,7 +486,7 @@ func majorBump(c diff.Change) bool {
 // versionInfo judges the metadata of one new version. The license is compared
 // with that of the closest older version, so that updating two major lines at
 // once does not compare one with the other.
-func versionInfo(w work, p lockfile.Package, meta map[string]depsdev.Info, minAge time.Duration, now time.Time) VersionInfo {
+func versionInfo(w work, p lockfile.Package, meta map[string]depsdev.Info, ages *ageCheck) VersionInfo {
 	// The registry package of that name is not what a git or URL source installs.
 	lookup := func(p lockfile.Package) depsdev.Info {
 		if p.Source != "" {
@@ -482,14 +496,11 @@ func versionInfo(w work, p lockfile.Package, meta map[string]depsdev.Info, minAg
 	}
 	info := lookup(p)
 	v := VersionInfo{Version: p.Version, License: license(p, info)}
-	if !info.PublishedAt.IsZero() {
-		t := info.PublishedAt.UTC()
-		v.PublishedAt = &t
-		if minAge > 0 && now.Sub(t) < minAge {
-			v.Flags = append(v.Flags, FlagRecent)
-		}
+	prev, ok := closestOlder(w.before(), p)
+	if p.Source == "" && ages.check(&v, p, prev) {
+		v.Flags = append(v.Flags, FlagRecent)
 	}
-	if prev, ok := closestOlder(w.before(), p); ok {
+	if ok {
 		old := license(prev, lookup(prev))
 		if v.License != "" && old != "" && normLicense(v.License) != normLicense(old) {
 			v.PreviousLicense = old

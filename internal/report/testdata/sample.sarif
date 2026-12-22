@@ -65,11 +65,11 @@
                 "text": "Version published very recently"
               },
               "fullDescription": {
-                "text": "The new version was published within the --min-age window. Most malicious releases are found and removed within days."
+                "text": "The new version was published within the --min-age window, or is public but too new for deps.dev to know. Most malicious releases are found and removed within days."
               },
               "helpUri": "https://github.com/abdulbaset-ks/depdelta/blob/main/docs/sarif.md#rules",
               "help": {
-                "text": "The new version was published within the --min-age window. Most malicious releases are found and removed within days."
+                "text": "The new version was published within the --min-age window, or is public but too new for deps.dev to know. Most malicious releases are found and removed within days."
               },
               "defaultConfiguration": {
                 "level": "note"

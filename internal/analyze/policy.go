@@ -2,6 +2,7 @@ package analyze
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
@@ -106,6 +107,14 @@ func (c *Change) shouldBeInspected() bool {
 // Violations lists why the result breaks the policy; empty means it passes.
 func (r *Result) Violations(p Policy) []string {
 	var out []string
+	if p.VulnGate || len(p.Flags) > 0 {
+		for _, path := range r.Unread {
+			out = append(out, path+": could not be read, so nothing in it was checked")
+		}
+	}
+	if len(r.AgeUnchecked) > 0 && slices.Contains(p.Flags, FlagRecent) {
+		out = append(out, fmt.Sprintf("the publish date of %s could not be looked up (%s)", nameSome(r.AgeUnchecked), FlagRecent))
+	}
 	for _, f := range r.Files {
 		for _, c := range f.Changes {
 			if p.VulnGate && p.Counts(&c) {
