@@ -27,7 +27,7 @@ inputs:
     required: false
     default: 7d
   paths:
-    description: Lockfiles to check, separated by spaces or new lines. Defaults to every changed lockfile.
+    description: Lockfiles to check, separated by spaces or new lines. Defaults to every changed lockfile. One that does not exist is an error.
     required: false
     default: ""
   comment:

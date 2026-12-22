@@ -119,7 +119,13 @@ off are not shown in reverse. Lockfiles under `node_modules/`, `vendor/` and
 example deletes `yarn.lock` and adds `pnpm-lock.yaml`, or replaces
 `requirements.txt` with `uv.lock`), depdelta compares the old lockfile with the
 new one, so you see what really changed instead of everything removed and
-re-added.
+re-added. The same goes for a lockfile that was moved or renamed: a new one is
+compared with a deleted one of the same type when at least half of their
+packages are the same at the same version. The report names the old file, and
+every package that was not in it still counts as new.
+
+Two files can also come from a pipe:
+`depdelta <(git show main:package-lock.json) package-lock.json`.
 
 ### Flags
 
@@ -171,7 +177,11 @@ number of **flags**:
 - `new-publisher`: a different npm account published the new version.
 - `install-script`: a new or updated package runs code at install time: an
   npm install script, or a Composer plugin.
-- `recent`: a new version was published within `--min-age`.
+- `recent`: a new version was published within `--min-age`. A public version
+  that deps.dev does not know yet counts as recent, since it is most likely
+  brand new. When the date is unknown for another reason, such as a private
+  package, a note names the version and the build does not fail. If deps.dev
+  answers with an error, this flag fails, since nothing was checked.
 - `license-denied`: the license is not accepted by the `licenses` section of
   the [config file](#repository-config).
 - `license-changed`, `deprecated`, `major`: as named.
@@ -179,6 +189,16 @@ number of **flags**:
 Vulnerabilities that were already present before the change never fail the
 build: depdelta judges the change, not your whole dependency tree. Use a full
 scanner such as [osv-scanner](https://github.com/google/osv-scanner) for that.
+
+A check that did not happen does not pass:
+
+- A changed lockfile that cannot be parsed fails any `--fail-on` policy. If it
+  is a test fixture, name the lockfiles to check instead.
+- A flag whose data is turned off is an error (status 2): `recent`,
+  `deprecated` and `license-changed` with `--no-metadata` or `--offline`,
+  `recent` with `--min-age 0`, and the code inspection flags with
+  `--no-inspect`.
+- So is a named lockfile that exists on neither side, and an interrupted run.
 
 Exit codes: `0` passed, `1` the `--fail-on` policy was violated, `2` error.
 
@@ -281,9 +301,11 @@ ignore:
   `vulnerability-scope` only.
 - Unknown keys are errors that name the key and line.
 
-The config is read from the checked-out code, so a pull request can change
-it. Protect it with a `CODEOWNERS` entry. Every key is described in
-[docs/config.md](docs/config.md).
+With `--base`, as in the action, a pull request cannot excuse itself: rules
+that loosen the check, such as a new `ignore` entry, count only after they are
+merged, while stricter ones count at once. Put a new exception in its own pull
+request and merge that first. Still protect the file with a `CODEOWNERS`
+entry. Every key is described in [docs/config.md](docs/config.md).
 
 ## GitHub Action
 
@@ -308,14 +330,15 @@ jobs:
 
 The action compares the pull request with its base branch, posts the report as
 a comment (and updates its own comment on every push), and adds it to the
-job summary. If no lockfile changed, it stays quiet.
+job summary. If no lockfile changed, it stays quiet. A changed lockfile that
+could not be read is reported.
 
 | Input | Default | Meaning |
 |---|---|---|
 | `fail-on` | | Same as `--fail-on`. Empty uses `.depdelta.yml`, or else never fails. |
 | `vulnerability-scope` | | Same as `--vulnerability-scope` (`all` or `runtime`). Empty uses `.depdelta.yml`, or else `all`. |
 | `min-age` | `7d` | Same as `--min-age`. |
-| `paths` | all changed | Lockfiles to check, separated by spaces or new lines. |
+| `paths` | all changed | Lockfiles to check, separated by spaces or new lines. One that does not exist is an error. |
 | `comment` | `true` | Comment on the pull request. |
 | `base` / `head` | PR base / checkout | Revisions to compare. On `push` the base is the previous commit. |
 | `args` | | Extra flags, e.g. `--no-metadata`. |
@@ -404,7 +427,8 @@ Only package names and versions are sent to these services, never your code.
   256 MB and three minutes per version. What goes over is flagged
   `not-inspected`. A PyPI release with more than four wheels has one per
   system inspected, which a note in the report says.
-- A lockfile that is a symbolic link, or not a regular file, is refused.
+- A lockfile that is a symbolic link, or not a regular file, is refused. A pipe
+  or `/dev/stdin` given as one of two files is read.
 - `requirements.txt` lines without an exact `==` pin cannot be checked and are
   reported as skipped. Pin your dependencies, for example with `pip-compile`
   or `uv pip compile`.

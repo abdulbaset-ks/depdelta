@@ -7,6 +7,19 @@ All notable changes to this project are documented here. This project follows
 
 Security:
 
+- **A pull request can no longer excuse itself through `.depdelta.yml`.** With
+  `--base`, as in the action, `ignore`, `sources` and other settings that
+  loosen the check come from the config at the base revision, so new ones
+  count only after they are merged. Stricter settings still count at once. The
+  report lists what is not in effect yet. **This can fail pull requests that
+  passed before**, namely those that add an exception together with the
+  dependency it is for. Runs without `--base`, and a `--config` file outside
+  the repository, are unchanged. See
+  [docs/config.md](docs/config.md#pull-requests-that-change-the-config).
+- Errors about a config that is a symbolic link no longer quote it.
+- A script with a NUL byte near its start was taken for a binary file and not
+  inspected, although Node.js, Bun, dash and Python (`.pth` files) run some of
+  those. Code in UTF-16 is inspected too.
 - New flag `not-inspected`: a new version whose code could not be inspected,
   or not all of it, no longer looks like a clean one. Every report names the
   package and the reason: an archive that is too large, damaged, missing or
@@ -37,14 +50,39 @@ Security:
   unexpected field type in `package.json`, or characters whose lower case has
   another length.
 - Lockfiles that are symbolic links or not regular files are refused, in the
-  work tree, in commits and on the command line. Errors about a lockfile no
-  longer quote its content.
+  work tree, in commits and on the command line. A pipe or standard input given
+  as one of two files is still read. Errors about a lockfile no longer quote
+  its content.
 - Control characters from lockfiles and packages are replaced in text and
   Markdown reports and in log lines, along with text GitHub Actions would
   read as a command.
 - The GitHub Action only updates a comment written by its own account, and
   rejects revisions that start with `-` or hold control characters.
 - Several scans took time that grew with the square of the file size.
+
+Checks that did not happen no longer pass (**this can fail builds that passed
+before**):
+
+- A changed lockfile that cannot be parsed fails any `--fail-on` policy. The
+  report names it instead of saying "No lockfile changes found", so the action
+  comments, and JSON lists it under `unread_lockfiles`.
+- `recent`: a public version that deps.dev does not know yet is flagged, since
+  it is most likely brand new. For PyPI the upload date is used when deps.dev
+  has none. Any other version without a date is named in a note. When deps.dev
+  answers with an error, `--fail-on recent` fails.
+- `--fail-on` with `recent`, `deprecated` or `license-changed` is an error with
+  `--no-metadata` or `--offline`, as is `recent` with `--min-age 0`: they could
+  never fail.
+- A lockfile named on the command line, or in the action's `paths`, that exists
+  neither in the base revision nor in the work tree is an error.
+- An interrupted run exits with status 2 instead of printing a report.
+
+Fixed:
+
+- A lockfile that was moved or renamed is compared with its old version, so
+  packages and vulnerabilities that were already there are not reported as new.
+- A change that repairs a broken lockfile shows its packages as added instead
+  of skipping the file, or failing when it was named.
 
 ## 0.4.0 - 2026-12-14
 
