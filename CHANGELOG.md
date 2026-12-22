@@ -3,6 +3,36 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- New flag `source-changed`: a package kept its version, but the lockfile now
+  downloads it from another registry or expects another digest. Such packages
+  were not listed at all before. JSON has the details in `source_changes`.
+- `non-registry` now also flags packages from a registry that is neither the
+  ecosystem's public one, nor used in the old lockfile, nor in
+  `sources: allow:`. This covers npm, Yarn, pnpm and Bun tarball URLs, uv
+  indexes and archive URLs, Poetry and Pipenv sources, Cargo registries,
+  Composer download hosts and index options in `requirements.txt`. **A new
+  lockfile that uses a private registry is flagged once per registry**; add
+  the host to `sources: allow:`. See "Registries and digests" in the README.
+- JSON lockfiles: keys are matched by exact case, as the package managers do.
+  A key such as `"Resolved"` could override `"resolved"`.
+- `requirements.txt` is read by pip's rules: a comment line never continues,
+  joined lines get no extra space, form feeds and other Unicode line breaks
+  end a line, and long options may be abbreviated. Files with a byte order
+  mark (UTF-8, UTF-16, UTF-32) are decoded. A declared encoding other than
+  UTF-8 gives a warning.
+- Yarn 2+ entries with `::__archiveUrl=` keep their version, and the URL is
+  checked like any other.
+- npm lockfiles (v1) with `"resolved": false` are read instead of rejected.
+- Company registries that repeat the scope in the tarball name
+  (`/@scope/name/-/@scope/name-1.0.0.tgz`) and the `/download/` layout of
+  npmmirror count as registry URLs.
+- `bun.lock`: the tarball URL of an entry is checked.
+- `Pipfile.lock`: packages in custom categories are read.
+- `pnpm-lock.yaml` (v9): an alias of a `file:` dependency no longer turns off
+  the dev marker for the whole lockfile.
+
 ## 0.4.0 - 2026-12-14
 
 - Dev dependencies: changes whose new versions are needed only for
