@@ -183,7 +183,7 @@ func stripComment(l string) string {
 
 func parsePipfile(data []byte) ([]Package, []string, error) {
 	var lock map[string]json.RawMessage
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := unmarshalExact(data, &lock); err != nil {
 		return nil, nil, invalid("Pipfile.lock JSON", data, err)
 	}
 	var pkgs []Package
@@ -200,7 +200,7 @@ func parsePipfile(data []byte) ([]Package, []string, error) {
 			Path    string `json:"path"`
 			File    string `json:"file"`
 		}
-		if err := json.Unmarshal(raw, &deps); err != nil {
+		if err := unmarshalExact(raw, &deps); err != nil {
 			return nil, nil, invalid(section+" section", nil, err)
 		}
 		for name, d := range deps {

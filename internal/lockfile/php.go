@@ -1,7 +1,6 @@
 package lockfile
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -33,7 +32,7 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 		Packages    []composerPkg `json:"packages"`
 		PackagesDev []composerPkg `json:"packages-dev"`
 	}
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := unmarshalExact(data, &lock); err != nil {
 		return nil, nil, invalid("composer.lock JSON", data, err)
 	}
 	// Composer has written notification-url since 2012; a lockfile without

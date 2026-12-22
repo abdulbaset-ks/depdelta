@@ -50,7 +50,7 @@ type npmDepV1 struct {
 
 func parseNpm(data []byte) ([]Package, []string, error) {
 	var lock npmLock
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := unmarshalExact(data, &lock); err != nil {
 		return nil, nil, invalid("package-lock JSON", data, err)
 	}
 	var pkgs []Package
@@ -186,7 +186,7 @@ func npmLicense(raw json.RawMessage) string {
 	var obj struct {
 		Type string `json:"type"`
 	}
-	if json.Unmarshal(raw, &obj) == nil {
+	if unmarshalExact(raw, &obj) == nil {
 		return obj.Type
 	}
 	return ""

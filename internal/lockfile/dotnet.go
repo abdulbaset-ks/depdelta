@@ -1,7 +1,6 @@
 package lockfile
 
 import (
-	"encoding/json"
 	"fmt"
 )
 
@@ -18,7 +17,7 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 		// Target framework (and runtime, "net8.0/win-x64") to package name.
 		Dependencies map[string]map[string]nugetDep `json:"dependencies"`
 	}
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := unmarshalExact(data, &lock); err != nil {
 		return nil, nil, invalid("packages.lock.json", data, err)
 	}
 	if lock.Version == 0 && lock.Dependencies == nil {

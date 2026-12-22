@@ -25,7 +25,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			PeerDependencies     map[string]string `json:"peerDependencies"`
 		} `json:"workspaces"`
 	}
-	if err := json.Unmarshal(stripJSONC(data), &lock); err != nil {
+	if err := unmarshalExact(stripJSONC(data), &lock); err != nil {
 		return nil, nil, invalid("bun.lock", data, err)
 	}
 	if lock.LockfileVersion == nil {
@@ -121,7 +121,7 @@ func bunRequired(pkgs map[string][]json.RawMessage) map[string]bool {
 			if len(raw) == 0 || raw[0] != '{' {
 				continue
 			}
-			if json.Unmarshal(raw, &meta) != nil {
+			if unmarshalExact(raw, &meta) != nil {
 				for key := range pkgs {
 					required[key] = true
 				}
