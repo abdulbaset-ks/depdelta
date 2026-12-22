@@ -172,7 +172,7 @@ type recorder struct {
 var keepHeaders = []string{"Content-Type", "Location", "Retry-After"}
 
 // maxBodies is the disk budget for all recorded bodies.
-const maxBodies = 1400 << 20
+const maxBodies = 5200 << 20
 
 var bodiesUsed struct {
 	sync.Mutex
@@ -186,7 +186,8 @@ func (r *recorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	key := requestKey(req, body)
 	e := r.c.get(key)
-	if e == nil {
+	// A body that an older depdelta was refused may be within today's limit.
+	if e == nil || e.Omitted && e.ContentLength <= registry.MaxArchive {
 		if e, err = r.fetch(req, body); err != nil {
 			fmt.Fprintf(os.Stderr, "bench: recording %s: %v\n", key, err)
 			return nil, err
@@ -286,6 +287,9 @@ var chunks = sync.Pool{New: func() any { b := make([]byte, chunk); return &b }}
 type replayer struct {
 	c   *cassette
 	net netModel
+	// only, when set, holds the archives an older depdelta read. Any other is
+	// announced as too large, so that both versions read the same archives.
+	only *cassette
 
 	mu       sync.Mutex
 	linkFree time.Time
@@ -318,6 +322,11 @@ func (r *replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if e == nil {
 		return nil, r.problem("request not in cassette: %s", key)
 	}
+	if r.only != nil && isArchive(req.URL.Path) {
+		if o := r.only.get(key); o == nil || o.Omitted {
+			e = &entry{Status: http.StatusOK, ContentLength: registry.MaxArchive + 1, Omitted: true}
+		}
+	}
 	r.mu.Lock()
 	r.requests++
 	r.seen[key]++
@@ -335,6 +344,15 @@ func (r *replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	b.host = req.URL.Host
 	return e.response(req, b), nil
+}
+
+func isArchive(path string) bool {
+	for _, ext := range []string{".tgz", ".tar.gz", ".crate", ".whl", ".zip"} {
+		if strings.HasSuffix(path, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // transfer waits until n more bytes have crossed the shared link.

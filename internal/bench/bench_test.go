@@ -18,6 +18,10 @@ package bench
 //	BENCH_RUNS       measured rounds (default 5; one warm-up round is extra)
 //	BENCH_LATENCY    latency of every request (default 60ms)
 //	BENCH_BANDWIDTH  shared bandwidth in MB/s, 0 for unlimited (default 20)
+//	BENCH_ONLY       folder of an older recording's index files: archives that
+//	                 it does not hold are not read, for a like-for-like comparison
+//	BENCH_EXES       comma-separated name=path of other builds of this test
+//	                 binary, run in turn with each other on the same recording
 //	BENCH_OUT        JSON results (default BENCH_DIR/results/e2e.json)
 //	BENCH_PROFILE    folder for pprof profiles of every run. Profiling slows
 //	                 runs down: do not mix such results with others.
@@ -48,6 +52,7 @@ var allScenarios = []string{"npm-large", "pnpm-large", "python", "multi"}
 
 var variants = map[string][]string{
 	"full":      {"--base", "base"},
+	"json":      {"--base", "base", "--format", "json"},
 	"noinspect": {"--base", "base", "--no-inspect"},
 }
 
@@ -193,6 +198,7 @@ type spread struct {
 }
 
 type summary struct {
+	Build    string            `json:"build,omitempty"` // see BENCH_EXES
 	Scenario string            `json:"scenario"`
 	Variant  string            `json:"variant"`
 	Stats    map[string]spread `json:"stats"`
@@ -266,6 +272,16 @@ func TestChild(t *testing.T) {
 	}
 	rp := newReplayer(c, netFromEnv(t))
 	http.DefaultTransport = rp
+	if only := os.Getenv("BENCH_ONLY"); only != "" {
+		b, err := os.ReadFile(filepath.Join(only, sc+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rp.only = &cassette{}
+		if err := json.Unmarshal(b, rp.only); err != nil {
+			t.Fatal(err)
+		}
+	}
 	prof := os.Getenv("BENCH_PROFILE")
 	if prof != "" {
 		prof = filepath.Join(prof, sc+"-"+variant)
@@ -326,11 +342,7 @@ func TestChild(t *testing.T) {
 	}
 }
 
-func runChild(t *testing.T, sc, variant string) childResult {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+func runChild(t *testing.T, exe, sc, variant string) childResult {
 	out := filepath.Join(t.TempDir(), "result.json")
 	cmd := exec.Command(exe, "-test.run=^TestChild$", "-test.timeout=20m")
 	cmd.Env = append(os.Environ(), "BENCH_CHILD_OUT="+out, "BENCH_CHILD_SCENARIO="+sc, "BENCH_CHILD_VARIANT="+variant)
@@ -374,7 +386,21 @@ func TestEndToEnd(t *testing.T) {
 	}
 	type job struct {
 		s     *summary
+		exe   string
 		first string
+	}
+	type build struct{ name, path string }
+	var exes []build
+	for _, s := range listEnv("BENCH_EXES", nil) {
+		name, path, _ := strings.Cut(s, "=")
+		exes = append(exes, build{name, path})
+	}
+	if exes == nil {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		exes = []build{{"", exe}}
 	}
 	var jobs []*job
 	for _, sc := range listEnv("BENCH_SCENARIOS", allScenarios) {
@@ -382,16 +408,18 @@ func TestEndToEnd(t *testing.T) {
 			if variants[v] == nil {
 				t.Fatalf("unknown variant %q", v)
 			}
-			jobs = append(jobs, &job{s: &summary{Scenario: sc, Variant: v, OutputStable: true, TrafficStable: true}})
+			for _, e := range exes {
+				jobs = append(jobs, &job{exe: e.path, s: &summary{Build: e.name, Scenario: sc, Variant: v, OutputStable: true, TrafficStable: true}})
+			}
 		}
 	}
 	load := loadavg()
 	for round := 0; round <= rounds; round++ { // round 0 warms the page cache
 		for _, j := range jobs {
-			r := runChild(t, j.s.Scenario, j.s.Variant)
+			r := runChild(t, j.exe, j.s.Scenario, j.s.Variant)
 			if round == 0 {
 				j.first, j.s.Traffic, j.s.ExitCode = r.Output, r.Traffic, r.ExitCode
-				f := filepath.Join(results, "out-"+j.s.Scenario+"-"+j.s.Variant+".txt")
+				f := filepath.Join(results, strings.TrimSuffix("out-"+j.s.Scenario+"-"+j.s.Variant+"-"+j.s.Build, "-")+".txt")
 				if err := os.WriteFile(f, []byte(r.Output), 0o644); err != nil {
 					t.Fatal(err)
 				}
@@ -424,8 +452,8 @@ func TestEndToEnd(t *testing.T) {
 			v := s.Stats[n]
 			return fmt.Sprintf("%.0f [%.0f-%.0f]", v.Median, v.Min, v.Max)
 		}
-		t.Logf("%s/%s: wall ms %s, cpu ms %s, git cpu ms %s, alloc MB %s, peak heap MB %s, peak RSS MB %s (harness %s), GCs %s; %d requests (%d duplicate), %.1f MB, by host %v; output stable %v, traffic stable %v",
-			s.Scenario, s.Variant, f("wall_ms"), f("cpu_ms"), f("git_cpu_ms"), f("total_alloc_mb"), f("peak_heap_mb"), f("peak_rss_mb"), f("start_rss_mb"), f("num_gc"),
+		t.Logf("%s %s/%s: wall ms %s, cpu ms %s, git cpu ms %s, alloc MB %s, peak heap MB %s, peak RSS MB %s (harness %s), GCs %s; %d requests (%d duplicate), %.1f MB, by host %v; output stable %v, traffic stable %v",
+			s.Build, s.Scenario, s.Variant, f("wall_ms"), f("cpu_ms"), f("git_cpu_ms"), f("total_alloc_mb"), f("peak_heap_mb"), f("peak_rss_mb"), f("start_rss_mb"), f("num_gc"),
 			s.Traffic.Requests, s.Traffic.Duplicates, float64(s.Traffic.Bytes)/1e6, s.Traffic.ByHost, s.OutputStable, s.TrafficStable)
 	}
 	path := os.Getenv("BENCH_OUT")

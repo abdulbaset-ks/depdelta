@@ -8,12 +8,14 @@ package bench
 //	BENCH_DIR=... go test -tags bench ./internal/bench -run '^$' -bench . -benchmem -count 6
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
@@ -147,32 +149,34 @@ func BenchmarkInspect(b *testing.B) {
 		"typescript-5.6.3.tgz", "lodash-4.17.21.tgz", "next-15.0.3.tgz", "django-5.1.4.tar.gz", "setuptools-75.6.0-py3-none-any.whl",
 	} {
 		data := readFile(b, filepath.Join(benchDir(b), "archives", name))
-		read := inspect.ReadTarGz
-		if filepath.Ext(name) == ".whl" {
-			read = inspect.ReadZip
+		eco := lockfile.Npm
+		if !strings.HasSuffix(name, ".tgz") {
+			eco = lockfile.PyPI
 		}
-		// Archives over the inspection limits are scanned partially, as
-		// depdelta does.
-		files, err := read(data, inspect.DefaultLimits)
-		if err != nil && err != inspect.ErrTooLarge {
-			b.Fatal(err)
+		read := func() *inspect.Contents {
+			if filepath.Ext(name) == ".whl" {
+				return inspect.ReadZip(bytes.NewReader(data), int64(len(data)), eco, inspect.DefaultLimits)
+			}
+			return inspect.ReadTar(bytes.NewReader(data), eco, inspect.DefaultLimits)
 		}
-		var size int64
-		for _, f := range files {
-			size += int64(len(f.Data))
+		c := read()
+		var size, code int64
+		for _, f := range c.Files {
+			size += f.Size
+			code += int64(len(f.Data))
 		}
 		b.Run("unpack/"+name, func(b *testing.B) {
 			b.SetBytes(size)
 			b.ReportAllocs()
 			for b.Loop() {
-				_, _ = read(data, inspect.DefaultLimits)
+				read()
 			}
 		})
 		b.Run("scan/"+name, func(b *testing.B) {
-			b.SetBytes(size)
+			b.SetBytes(code)
 			b.ReportAllocs()
 			for b.Loop() {
-				inspect.Assess(inspect.Scan(files))
+				inspect.Inspect(context.Background(), c)
 			}
 		})
 	}
