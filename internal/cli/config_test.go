@@ -225,11 +225,11 @@ func TestConfigSources(t *testing.T) {
 		reject []string
 	}{
 		{name: "flagged and failing", config: "fail-on-flags: [non-registry]\n", code: ExitFailed,
-			want: []string{"gitdep 0123456789abcdef0123456789abcdef01234567", "not the registry (host github.com)", "flags: 5 non-registry", "FAILED (fail-on non-registry in .depdelta.yml): 5 problems"}},
+			want: []string{"gitdep 0123456789abcdef0123456789abcdef01234567", "not the registry (host github.com)", "flags: 7 non-registry", "FAILED (fail-on non-registry in .depdelta.yml): 7 problems"}},
 		{name: "partly allowed", config: "fail-on-flags: [non-registry]\nsources:\n  allow: [github.com/acme, cdn.example.com, \"file:vendor\"]\n", code: ExitFailed,
-			want:   []string{"(source github.com allowed by config)", "flags: 2 non-registry", "mimic is flagged non-registry", "swapped is flagged non-registry"},
+			want:   []string{"(source github.com allowed by config)", "flags: 4 non-registry", "mimic is flagged non-registry", "swapped is flagged non-registry", "ghpkg is flagged non-registry", "private is flagged non-registry"},
 			reject: []string{"gitdep is flagged", "tarball is flagged", "vendored is flagged"}},
-		{name: "not in the policy", config: "", code: ExitOK, want: []string{"flags: 5 non-registry"}},
+		{name: "not in the policy", config: "", code: ExitOK, want: []string{"flags: 7 non-registry"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

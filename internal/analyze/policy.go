@@ -86,7 +86,7 @@ func ParsePolicy(s string) (Policy, error) {
 			}
 		}
 		if !found {
-			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, typosquat, provenance-lost, non-registry, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
+			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, typosquat, provenance-lost, non-registry, source-changed, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
 		}
 	}
 	return p, nil

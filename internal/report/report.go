@@ -253,7 +253,12 @@ func flagNote(c analyze.Change, f analyze.Flag, now time.Time) string {
 		return "name looks like a popular package"
 	case analyze.FlagProvenanceLost:
 		return "published without the provenance or trusted publishing the previous version had (a sign of a stolen token)"
+	case analyze.FlagSourceChanged:
+		return sourceChangedNote(c)
 	case analyze.FlagNonRegistry:
+		if note := registryNote(c); note != "" {
+			return note + "; any checks are of the public package of that name"
+		}
 		return sourceNote(c) + "; not checked for vulnerabilities or malware"
 	case analyze.FlagNewPublisher:
 		return fmt.Sprintf("published by %s; the previous version by %s", inspect.Sanitize(c.Publisher), inspect.Sanitize(c.PreviousPublisher))
@@ -268,7 +273,13 @@ const maxSource = 200
 // from the change under review: control characters are replaced and long
 // ones shortened.
 func sourceNote(c analyze.Change) string {
+	if note := registryNote(c); note != "" {
+		return note
+	}
 	if len(c.Sources) == 0 {
+		if len(c.SourceChanges) > 0 {
+			return sourceChangedNote(c)
+		}
 		return "installed from outside the registry"
 	}
 	src := shortLine(inspect.Sanitize(c.Sources[0]), maxSource)
@@ -294,6 +305,9 @@ func sourceNote(c analyze.Change) string {
 // repository config.
 func allowedNote(c analyze.Change) string {
 	where := c.Host
+	if where == "" && len(c.Sources) == 0 && len(c.SourceChanges) > 0 {
+		where = sourceText(c.SourceChanges[0].To)
+	}
 	if where == "" && len(c.Sources) > 0 {
 		where = shortLine(c.Sources[0], 80)
 	}

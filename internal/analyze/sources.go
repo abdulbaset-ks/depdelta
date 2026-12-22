@@ -128,34 +128,16 @@ func (sp SourcePolicy) Allows(source string) bool {
 	return false
 }
 
-// ApplySourcePolicy removes the non-registry flag from changes whose
-// sources the policy all allows, and marks them, so reports can still say
-// where they come from.
+// ApplySourcePolicy removes the non-registry and source-changed flags from
+// changes whose sources the policy all allows, and marks them, so reports
+// can still say where they come from.
 func (r *Result) ApplySourcePolicy(sp SourcePolicy) {
 	if len(sp.Allow) == 0 {
 		return
 	}
 	for fi := range r.Files {
 		for ci := range r.Files[fi].Changes {
-			c := &r.Files[fi].Changes[ci]
-			if len(c.Sources) == 0 {
-				continue
-			}
-			allowed := true
-			for _, s := range c.Sources {
-				allowed = allowed && sp.Allows(s)
-			}
-			if !allowed {
-				continue
-			}
-			c.SourcesAllowed = true
-			var flags []Flag
-			for _, f := range c.Flags {
-				if f != FlagNonRegistry {
-					flags = append(flags, f)
-				}
-			}
-			c.Flags = flags
+			r.Files[fi].Changes[ci].allowSources(sp)
 		}
 	}
 }

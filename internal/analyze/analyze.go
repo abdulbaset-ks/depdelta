@@ -57,12 +57,16 @@ const (
 	// FlagNonRegistry: the change installs a package from a git
 	// repository, a URL or a path outside the repository instead of the
 	// registry. Nothing about such code is checked: no advisories, no
-	// metadata, no code inspection.
+	// metadata, no code inspection. Also a registry package from a registry
+	// that is neither the public one nor used by the lockfile before.
 	FlagNonRegistry Flag = "non-registry"
+	// FlagSourceChanged: a version that was there before now downloads from
+	// another registry, or must hash to something else.
+	FlagSourceChanged Flag = "source-changed"
 )
 
 // AllFlags lists every flag, in display order.
-var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagNonRegistry, FlagInstallScript,
+var AllFlags = []Flag{FlagMalicious, FlagVulnerable, FlagTyposquat, FlagSuspicious, FlagProvenanceLost, FlagNonRegistry, FlagSourceChanged, FlagInstallScript,
 	FlagRecent, FlagNewPublisher, FlagLicenseDenied, FlagLicenseChanged, FlagDeprecated, FlagMajor}
 
 // Vuln is a vulnerability together with the versions it affects.
@@ -112,6 +116,10 @@ type Change struct {
 	// the change under review, so reports must escape them.
 	Sources []string `json:"sources,omitempty"`
 	Host    string   `json:"host,omitempty"`
+	// SourceChanges say which registry packages come from another registry
+	// than before, or have another digest. Registries new to the project are
+	// in Sources too.
+	SourceChanges []diff.SourceChange `json:"source_changes,omitempty"`
 	// SourcesAllowed is true when the sources section of the repository
 	// config allows every one of Sources, so the change is not flagged.
 	SourcesAllowed bool   `json:"sources_allowed,omitempty"`
@@ -287,6 +295,7 @@ func Run(ctx context.Context, inputs []Input, opts Options) (*Result, error) {
 		if len(out.Sources) > 0 {
 			out.Host = lockfile.SourceHost(out.Sources[0])
 		}
+		out.addSourceChanges(c.Sources)
 		// A name only imitates a popular package to someone who installs
 		// it from the registry, so check it when some new version comes
 		// from there, even if another comes from somewhere else.
