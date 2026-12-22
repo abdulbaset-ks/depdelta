@@ -10,8 +10,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"unicode/utf16"
 	"sync"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -180,7 +180,7 @@ var reservedNets = []netip.Prefix{
 
 // inComment reports a match on a line that starts as a comment. Comments
 // mention APIs all the time; malware that hides code in comments cannot run
-// it from there.
+// it from there. Code after the end of a comment is not in it.
 func inComment(text []byte, off int) bool {
 	// Only look back as far as the answer needs, or every match on one long
 	// line would search the line again.
@@ -190,14 +190,42 @@ func inComment(text []byte, off int) bool {
 	if off-start > longLine {
 		return false // a long (minified) line: the start says little
 	}
-	line := bytes.TrimLeft(text[start:off], " \t")
-	for _, c := range [][]byte{[]byte("//"), []byte("#"), []byte("*"), []byte("/*"), []byte("<!--"), []byte("REM "), []byte("::")} {
-		if bytes.HasPrefix(line, c) {
-			// "#!" shebangs and "#include" are code, as is "*" in an expression context.
-			return !bytes.HasPrefix(line, []byte("#!"))
+	line := text[start:off]
+next:
+	for {
+		line = bytes.TrimLeft(line, " \t")
+		for _, c := range blockComments {
+			if bytes.HasPrefix(line, c.open) {
+				_, after, closed := bytes.Cut(line[c.skip:], c.end)
+				if !closed {
+					return true
+				}
+				line = after
+				continue next
+			}
 		}
+		for _, c := range lineComments {
+			if bytes.HasPrefix(line, c) {
+				// "#!" shebangs are code.
+				return !bytes.HasPrefix(line, []byte("#!"))
+			}
+		}
+		return false
 	}
-	return false
+}
+
+var lineComments = [][]byte{[]byte("//"), []byte("#"), []byte("REM "), []byte("::")}
+
+// blockComments are comments that can end before the line does. A line that
+// starts with "*" is taken for the middle or the end of one. skip is where to
+// look for the end: "/*/" does not end itself, "*/" does.
+var blockComments = []struct {
+	open, end []byte
+	skip      int
+}{
+	{[]byte("/*"), []byte("*/"), 2},
+	{[]byte("*"), []byte("*/"), 0},
+	{[]byte("<!--"), []byte("-->"), 4},
 }
 
 func (p pattern) mayMatch(lower []byte) bool {
@@ -513,7 +541,7 @@ func (s *scanner) followInstallFiles(files []File) {
 		var next []string
 		for _, p := range queue {
 			f, ok := byPath[p]
-			if !ok || s.expired() || len(f.Data) > 512<<10 {
+			if !ok || s.expired() {
 				continue
 			}
 			refs := [][]byte{}
