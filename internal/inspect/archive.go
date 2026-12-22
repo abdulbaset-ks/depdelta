@@ -56,6 +56,50 @@ type Contents struct {
 	// Missed says what could not be read, in plain words. When it is not
 	// empty, a clean scan of Files does not mean a clean package.
 	Missed []string
+
+	buffers []*[]byte
+}
+
+// Release lets the memory of the files be used for other archives. Neither
+// Files nor their data may be used after it. Findings stay valid.
+func (c *Contents) Release() {
+	c.Files = nil
+	for _, b := range c.buffers {
+		putBuffer(b)
+	}
+	c.buffers = nil
+}
+
+// Files are kept in buffers of 256 KB to 16 MB, which are used again.
+// Small files share one.
+const (
+	smallBuffer = 256 << 10
+	sharedMax   = smallBuffer / 4 // larger files get a buffer of their own
+)
+
+var bufferPools [7]sync.Pool
+
+// getBuffer returns a buffer of at least n bytes.
+func getBuffer(n int) *[]byte {
+	for i := range bufferPools {
+		if size := smallBuffer << i; n <= size {
+			if b, ok := bufferPools[i].Get().(*[]byte); ok {
+				return b
+			}
+			b := make([]byte, size)
+			return &b
+		}
+	}
+	b := make([]byte, n)
+	return &b
+}
+
+func putBuffer(b *[]byte) {
+	for i := range bufferPools {
+		if len(*b) == smallBuffer<<i {
+			bufferPools[i].Put(b)
+		}
+	}
 }
 
 // class is how much the scanner needs of a file.
@@ -96,6 +140,43 @@ type collector struct {
 	out                *Contents
 	lim                Limits
 	code, other, files int64
+	head               [sniffLen]byte
+	free               []byte // rest of the buffer small files share
+}
+
+// read returns the next n bytes of a file, which start with head. Its memory
+// only grows as data arrives: the size of a file is a claim.
+func (c *collector) read(head []byte, r io.Reader, n int) ([]byte, error) {
+	if n <= sharedMax {
+		if n > len(c.free) {
+			b := getBuffer(smallBuffer)
+			c.out.buffers = append(c.out.buffers, b)
+			c.free = *b
+		}
+		data := c.free[:n:n]
+		c.free = c.free[n:]
+		_, err := io.ReadFull(r, data[copy(data, head):])
+		return data, err
+	}
+	b := getBuffer(min(n, smallBuffer))
+	have := copy(*b, head)
+	for {
+		m, err := io.ReadFull(r, (*b)[have:min(n, len(*b))])
+		have += m
+		if err != nil {
+			putBuffer(b)
+			return nil, err
+		}
+		if have == n {
+			break
+		}
+		larger := getBuffer(min(n, 2*len(*b)))
+		copy(*larger, (*b)[:have])
+		putBuffer(b)
+		b = larger
+	}
+	c.out.buffers = append(c.out.buffers, b)
+	return (*b)[:n:n], nil
 }
 
 // errStop ends reading once a limit is hit; the reason is in Missed.
@@ -113,7 +194,7 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 		return errStop
 	}
 	f := File{Path: name, Size: size}
-	head := make([]byte, min(size, sniffLen))
+	head := c.head[:min(size, sniffLen)]
 	n, err := io.ReadFull(r, head)
 	if err != nil {
 		return err
@@ -127,7 +208,7 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 	switch kind {
 	case classOther:
 		if isExecutable(head) && isBinary(head) {
-			f.Data = head
+			f.Data = bytes.Clone(head)
 		}
 		c.out.Files = append(c.out.Files, f)
 		return nil
@@ -139,13 +220,12 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 	// A file that does not fit is kept without its data. The scanner
 	// reports it if it is one it would have scanned.
 	if keep := min(size, limit); *total+keep <= max {
-		buf := bytes.NewBuffer(make([]byte, 0, min(keep, 1<<20)))
-		buf.Write(head[:min(int64(n), keep)])
-		if _, err := io.CopyN(buf, r, keep-int64(buf.Len())); err != nil {
+		data, err := c.read(head[:min(int64(n), keep)], r, int(keep))
+		if err != nil {
 			return err
 		}
 		*total += keep
-		f.Data = buf.Bytes()
+		f.Data = data
 	}
 	c.out.Files = append(c.out.Files, f)
 	return nil

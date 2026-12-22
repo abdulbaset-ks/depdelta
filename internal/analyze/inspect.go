@@ -1,13 +1,11 @@
 package analyze
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -246,11 +244,6 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 	return s
 }
 
-// maxZipMemory is the largest zip archive held in memory. Unlike a tar, a
-// zip can only be read once all of it is there, so a larger one goes to a
-// temporary file.
-const maxZipMemory = 32 << 20
-
 // scanArchive inspects an archive while it downloads. Its result must not be
 // used before the archive's digest is verified.
 func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive, r io.Reader) scannedArchive {
@@ -273,32 +266,8 @@ func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive
 		inspectHook("scan")
 	}
 	out.findings, out.missed = inspect.Inspect(ctx, c)
+	c.Release()
 	return out
-}
-
-// bufferZip makes a downloaded zip readable at any offset.
-func bufferZip(r io.Reader) (at io.ReaderAt, size int64, done func(), err error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxZipMemory+1))
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	if len(data) <= maxZipMemory {
-		return bytes.NewReader(data), int64(len(data)), func() {}, nil
-	}
-	f, err := os.CreateTemp("", "depdelta-*.zip")
-	if err != nil {
-		return nil, 0, nil, err
-	}
-	done = func() {
-		f.Close()
-		os.Remove(f.Name())
-	}
-	size, err = io.Copy(f, io.MultiReader(bytes.NewReader(data), r))
-	if err != nil {
-		done()
-		return nil, 0, nil, err
-	}
-	return f, size, done, nil
 }
 
 // reasonFor says in plain words why a version or archive was not inspected.

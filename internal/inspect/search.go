@@ -135,6 +135,7 @@ const maxHits = 200
 type hits struct {
 	at   [][]int32
 	used []int
+	room [2*window + 64]byte // for a copy of the text around one
 }
 
 var hitsPool = sync.Pool{New: func() any { return new(hits) }}
@@ -294,7 +295,6 @@ const window = 512
 // or -1. The expression only runs on a window around each, which keeps large
 // and minified files fast.
 func (p *pattern) first(text []byte, keywords []int, h *hits, needles [][]byte) int {
-	var room [2*window + 64]byte
 	best := -1
 	for _, k := range keywords {
 		for _, hit := range h.at[k] {
@@ -307,7 +307,7 @@ func (p *pattern) first(text []byte, keywords []int, h *hits, needles [][]byte) 
 				lo += nl + 1 // start at a line start so ^ anchors behave
 			}
 			hi := min(len(text), at+len(needles[k])+window)
-			if !p.mayMatchIn(text[lo:hi], room[:]) {
+			if !p.mayMatchIn(text[lo:hi], h.room[:]) {
 				continue
 			}
 			if loc := p.re.FindIndex(text[lo:hi]); loc != nil && (p.valid == nil || p.valid(text[lo+loc[0]:lo+loc[1]])) && !inComment(text, lo+loc[0]) {

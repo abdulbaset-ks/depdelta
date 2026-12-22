@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
+	"math/rand"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -164,4 +167,41 @@ func TestManifestFields(t *testing.T) {
 			t.Errorf("%s: %v %v", name, v.Level, v.Reasons)
 		}
 	}
+}
+
+// TestReusedBuffers: archives read at the same time, whose memory is used
+// again and again, keep their own contents.
+func TestReusedBuffers(t *testing.T) {
+	var wg sync.WaitGroup
+	for w := range 4 {
+		wg.Go(func() {
+			rng := rand.New(rand.NewSource(int64(w)))
+			for range 6 {
+				var b bytes.Buffer
+				gz, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
+				tw := tar.NewWriter(gz)
+				want := map[string][]byte{}
+				for i, size := range []int{0, 1, 511, 512, 513, sharedMax, sharedMax + 1, rng.Intn(3 << 20), smallBuffer, smallBuffer + 1, 5 << 20} {
+					data := bytes.Repeat([]byte{byte(1 + rng.Intn(255)), byte(w), byte(i)}, size/3+1)[:size]
+					name := fmt.Sprintf("f%d.js", i)
+					want[name] = data
+					_ = tw.WriteHeader(&tar.Header{Name: "package/" + name, Mode: 0o644, Size: int64(size)})
+					_, _ = tw.Write(data)
+				}
+				_ = tw.Close()
+				_ = gz.Close()
+				c := ReadTar(&b, lockfile.Npm, DefaultLimits)
+				if len(c.Missed) > 0 || len(c.Files) != len(want) {
+					t.Errorf("%d files, missed %q", len(c.Files), c.Missed)
+				}
+				for _, f := range c.Files {
+					if !bytes.Equal(f.Data, want[f.Path]) {
+						t.Errorf("%s: %d bytes that differ from the %d written", f.Path, len(f.Data), len(want[f.Path]))
+					}
+				}
+				c.Release()
+			}
+		})
+	}
+	wg.Wait()
 }
