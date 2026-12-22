@@ -3,12 +3,14 @@ package inspect
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -397,6 +399,10 @@ func Inspect(ctx context.Context, c *Contents) (findings []Finding, missed []str
 }
 
 func (s *scanner) scan(files []File) {
+	files = append([]File(nil), files...)
+	for i := range files {
+		files[i] = decodeUTF16(files[i])
+	}
 	for _, f := range files {
 		if isManifest(f.Path) && cutShort(f) && (f.Path != "package.json" || s.eco == lockfile.Npm) {
 			s.missFile(f)
@@ -762,10 +768,10 @@ func (s *scanner) npmManifest(f File) {
 func trimBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")) }
 
 func (s *scanner) file(f File) {
-	if isBinary(f.Data) {
-		if isExecutable(f.Data) && f.Size > 4096 {
-			s.add(Finding{Rule: RuleBinary, File: f.Path})
-		}
+	if isBinary(f.Data) && isExecutable(f.Data) && f.Size > 4096 {
+		s.add(Finding{Rule: RuleBinary, File: f.Path})
+	}
+	if !isText(f) {
 		return
 	}
 	l := langOf(f.Path)
@@ -1119,6 +1125,67 @@ func Sanitize(s string) string {
 func isBinary(b []byte) bool {
 	n := min(len(b), 8000)
 	return bytes.IndexByte(b[:n], 0) >= 0
+}
+
+// isText reports whether a file can be source code. A NUL byte usually means
+// binary data, but not in a file with the name of a script: interpreters run
+// some of those, so one NUL byte must not hide the file from the scanner.
+//
+//   - Node.js and Bun accept NUL in comments and strings.
+//   - dash, the /bin/sh of Debian and Ubuntu, ignores it anywhere. bash only
+//     looks for it in the first line.
+//   - Python reads .pth files line by line and skips comments before it
+//     looks for NUL. Current versions refuse other files that hold one, but
+//     Python before 3.11.4 did not always.
+func isText(f File) bool {
+	if !isBinary(f.Data) {
+		return true
+	}
+	switch langOf(f.Path) {
+	case langJS, langRust:
+		return nulInLiteral(f.Data)
+	case langPy, langShell:
+		return true
+	}
+	return false
+}
+
+// nulInLiteral reports whether the first NUL byte may be in a comment, string,
+// template or regular expression, the only places JavaScript and Rust allow
+// one. Each starts with one of a few characters ("#" is a first line "#!",
+// "<" and "-->" are HTML comments and JSX). The header of a real binary, such
+// as a video named .ts or a macOS "._x.js" file, has a NUL byte before any of
+// them, and then no interpreter runs the file.
+func nulInLiteral(b []byte) bool {
+	head := b[:bytes.IndexByte(b, 0)]
+	return bytes.ContainsAny(head, "/'\"`<#") || bytes.Contains(head, []byte("-->"))
+}
+
+// decodeUTF16 converts a code file that starts with a UTF-16 byte order mark
+// to UTF-8, the only encoding the patterns match. Bun and PowerShell run
+// such files.
+func decodeUTF16(f File) File {
+	if langOf(f.Path) == langNone || len(f.Data) < 2 {
+		return f
+	}
+	var order binary.ByteOrder
+	switch {
+	case f.Data[0] == 0xff && f.Data[1] == 0xfe:
+		order = binary.LittleEndian
+	case f.Data[0] == 0xfe && f.Data[1] == 0xff:
+		order = binary.BigEndian
+	default:
+		return f
+	}
+	units := make([]uint16, 0, len(f.Data)/2)
+	for b := f.Data[2:]; len(b) >= 2; b = b[2:] {
+		units = append(units, order.Uint16(b))
+	}
+	text := []byte(string(utf16.Decode(units)))
+	// Keep what Size says about data that was not read.
+	f.Size += int64(len(text) - len(f.Data))
+	f.Data = text
+	return f
 }
 
 func isExecutable(b []byte) bool {

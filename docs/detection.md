@@ -127,6 +127,14 @@ file is 12 MB and the most code in one package is 86 MB.
 What the limits do not cover: a file whose name does not say that it is code
 is not scanned, whatever its size.
 
+A NUL byte does not turn a script into a binary file. Node.js and Bun run
+JavaScript with one in a comment or a string, dash ignores it, and Python
+skips it in a comment of a `.pth` file, so such files are scanned. A
+JavaScript or Rust file whose first NUL byte comes before anything that could
+start a comment or a string cannot run, and is left out: that is what the
+header of a real binary, such as a video named `.ts`, looks like. Code in
+UTF-16, which Bun and PowerShell read, is converted first.
+
 ### Wheels
 
 A PyPI release can have a hundred wheels, one for each system, processor and

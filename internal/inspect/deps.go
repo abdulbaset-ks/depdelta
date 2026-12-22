@@ -170,7 +170,7 @@ func npmUsage(files []File, expired func() bool) usage {
 			continue
 		case !npmSearched[strings.ToLower(path.Ext(f.Path))] && !bytes.HasPrefix(f.Data, []byte("#!")):
 			continue
-		case isBinary(f.Data):
+		case !isText(f):
 			continue
 		}
 		if langOf(f.Path) == langJS || bytes.HasPrefix(f.Data, []byte("#!")) {
@@ -318,7 +318,7 @@ func pyUsage(files []File, expired func() bool) usage {
 		if expired() {
 			break
 		}
-		if langOf(f.Path) != langPy || isBinary(f.Data) {
+		if langOf(f.Path) != langPy || !isText(f) {
 			continue
 		}
 		u.code++
@@ -354,7 +354,7 @@ func rustUsage(files []File, expired func() bool) usage {
 		if expired() {
 			break
 		}
-		if langOf(f.Path) != langRust || isBinary(f.Data) {
+		if langOf(f.Path) != langRust || !isText(f) {
 			continue
 		}
 		u.code++
