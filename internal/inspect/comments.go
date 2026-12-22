@@ -26,8 +26,8 @@ const (
 	batchComments // "REM" or "::"
 )
 
-func commentsIn(p string) commentStyle {
-	switch langOf(p) {
+func commentsIn(p string, l lang) commentStyle {
+	switch l {
 	case langJS:
 		return jsComments
 	case langPy:
@@ -139,6 +139,7 @@ type lexer struct {
 	i      int
 	spans  []span
 	unsure int // where it stopped, else the length of the text
+	looked int // bytes searched for the end of regular expressions
 }
 
 func (l *lexer) mark(from, to int, comment bool) {
@@ -274,6 +275,10 @@ func (l *lexer) js() {
 				continue
 			}
 			end := l.regexEnd()
+			if l.looked > 10*len(l.b)+10000 {
+				l.unsure = l.i
+				return
+			}
 			if before == either {
 				// Go on only when both readings lead to the same place.
 				if end < 0 {
@@ -364,6 +369,7 @@ func (l *lexer) js() {
 func (l *lexer) regexEnd() int {
 	class := false
 	for i := l.i + 1; i < len(l.b); i++ {
+		l.looked++
 		switch c := l.b[i]; {
 		case c == '\n' || c == '\r':
 			return -1

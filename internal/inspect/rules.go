@@ -332,9 +332,7 @@ var shellPatterns = pats(
 	pat(RuleEnvHarvest, "env", `(?m)^[ \t]*(?:env|printenv)[ \t]*(?:$|[|>])`),
 )
 
-var (
-	scriptFile = regexp.MustCompile(`(?:^|[\s;&|("'])(?:node|sh|bash|python3?|py)\s+(?:-[a-zA-Z]+\s+)*['"]?([\w./@-]+\.(?:c?js|mjs|sh|py))`)
-)
+var ()
 
 type lang int
 
@@ -349,8 +347,8 @@ const (
 func langOf(p string) lang {
 	ext := strings.ToLower(path.Ext(p))
 	switch ext {
-	case ".js", ".cjs", ".mjs", ".jsx", ".ts", ".tsx":
-		if strings.HasSuffix(p, ".d.ts") {
+	case ".js", ".cjs", ".mjs", ".jsx", ".ts", ".tsx", ".cts", ".mts":
+		if strings.HasSuffix(p, ".d.ts") || strings.HasSuffix(p, ".d.cts") || strings.HasSuffix(p, ".d.mts") {
 			return langNone
 		}
 		return langJS
@@ -375,7 +373,7 @@ func Scan(files []File) []Finding {
 // to scan whole, a manifest that does not parse, or the rest of the package
 // when ctx ends first.
 func Inspect(ctx context.Context, c *Contents) (findings []Finding, missed []string) {
-	s := &scanner{ctx: ctx, eco: c.Ecosystem, installFiles: map[string]bool{}, missed: append([]string(nil), c.Missed...)}
+	s := &scanner{ctx: ctx, eco: c.Ecosystem, installFiles: map[string]int{}, runsAs: map[string]lang{}, missed: append([]string(nil), c.Missed...)}
 	s.scan(c.Files)
 	if s.stopped {
 		s.miss("the inspection ran out of time")
@@ -388,13 +386,14 @@ func (s *scanner) scan(files []File) {
 	for i := range files {
 		files[i] = decodeUTF16(files[i])
 	}
+	r := newRunner(s, files)
 	for _, f := range files {
 		if isManifest(f.Path) && cutShort(f) && (f.Path != "package.json" || s.eco == lockfile.Npm) {
 			s.missFile(f)
 		}
 		switch f.Path {
 		case "package.json":
-			s.npmManifest(f)
+			s.npmManifest(f, r)
 			s.version(f, npmVersion)
 		case "PKG-INFO":
 			s.version(f, pkgInfoVersion)
@@ -403,8 +402,8 @@ func (s *scanner) scan(files []File) {
 			s.cargoMeta(f)
 		}
 	}
-	s.nativeBuild(files)
-	s.followInstallFiles(files)
+	s.nativeBuild(files, r)
+	r.follow()
 	s.entryPoints(files)
 	s.dependencyUse(files)
 	for _, f := range files {
@@ -419,7 +418,10 @@ type scanner struct {
 	ctx          context.Context
 	eco          lockfile.Ecosystem // empty when unknown
 	findings     []Finding
-	installFiles map[string]bool
+	installFiles map[string]int  // how far from an install hook a file that it runs is, from 1
+	runsAs       map[string]lang // files that run as another language than their name says
+	queue        []string        // install files that were not followed yet
+	lost         bool            // an install hook runs something that was not found
 	seen         map[string]bool
 	deps         int // dependencies recorded
 	missed       []string
@@ -442,6 +444,10 @@ func (s *scanner) miss(format string, args ...any) {
 func cutShort(f File) bool { return f.Size > int64(len(f.Data)) }
 
 func (s *scanner) missFile(f File) {
+	if _, ok := s.runsAs[f.Path]; ok && len(f.Data) == 0 {
+		s.miss("%s runs at install time, but was not read, as its name does not say that it is code", f.Path)
+		return
+	}
 	if len(f.Data) == 0 {
 		s.miss("%s was not read, because the package holds too much code", f.Path)
 		return
@@ -475,69 +481,6 @@ func (s *scanner) version(f File, re *regexp.Regexp) {
 	if major >= 99 && (major < 1990 || major > 2100) && major < 100000 {
 		s.add(Finding{Rule: RuleOddVersion, File: f.Path, Snippet: "version " + string(m[1]) + ".x"})
 	}
-}
-
-// followInstallFiles marks code that install-time files load or start as
-// install-time too: malware often keeps the hook itself innocent-looking
-// and does the work in a file it spawns.
-func (s *scanner) followInstallFiles(files []File) {
-	byPath := make(map[string]File, len(files))
-	for _, f := range files {
-		byPath[f.Path] = f
-	}
-	queue := make([]string, 0, len(s.installFiles))
-	for p := range s.installFiles {
-		queue = append(queue, p)
-	}
-	for depth := 0; depth < 3 && len(queue) > 0; depth++ {
-		var next []string
-		for _, p := range queue {
-			f, ok := byPath[p]
-			if !ok || s.expired() {
-				continue
-			}
-			refs := [][]byte{}
-			for _, m := range localRef.FindAllSubmatch(f.Data, 200) {
-				if len(m[2]) == 0 && !bytes.ContainsAny(m[1], "/.") {
-					continue // a bare word, not a path
-				}
-				refs = append(refs, append(append([]byte{}, m[1]...), m[2]...))
-			}
-			// Commands it starts: exec('node app.js'), spawn("python x.py").
-			for _, m := range scriptFile.FindAllSubmatch(f.Data, 50) {
-				refs = append(refs, m[1])
-			}
-			for _, r := range refs {
-				ref := string(r)
-				for _, cand := range resolveRef(path.Dir(p), ref) {
-					if _, ok := byPath[cand]; ok && !s.installFiles[cand] && langOf(cand) != langNone {
-						s.installFiles[cand] = true
-						next = append(next, cand)
-						break
-					}
-				}
-			}
-		}
-		queue = next
-	}
-}
-
-func resolveRef(dir, ref string) []string {
-	var bases []string
-	if strings.HasPrefix(ref, "./") || strings.HasPrefix(ref, "../") {
-		bases = []string{path.Join(dir, ref)}
-	} else {
-		// path.join(__dirname, "x/y.js") or a path from the package root.
-		bases = []string{path.Join(dir, ref), path.Clean(ref)}
-	}
-	var out []string
-	for _, b := range bases {
-		if strings.HasPrefix(b, "../") || b == ".." {
-			continue
-		}
-		out = append(out, b, b+".js", b+"/index.js", b+".py")
-	}
-	return out
 }
 
 // entryPoints records the __init__.py of the package that "import name"
@@ -702,7 +645,7 @@ func (s *scanner) add(f Finding) {
 }
 
 // npmManifest records install hooks and the files they run.
-func (s *scanner) npmManifest(f File) {
+func (s *scanner) npmManifest(f File, r *runner) {
 	// Read each field on its own, by its exact name, as npm does: one field
 	// of an unexpected type, or one named "Scripts", must not hide the rest.
 	var fields map[string]json.RawMessage
@@ -734,17 +677,20 @@ func (s *scanner) npmManifest(f File) {
 			continue
 		}
 		s.add(Finding{Rule: RuleInstallHook, File: "package.json", Snippet: hook + ": " + shorten(cmd), InstallTime: true})
-		lowerCmd := []byte(strings.ToLower(cmd))
-		for _, p := range join(generic, shellPatterns) {
-			if s.expired() {
-				return
-			}
-			if p.mayMatch(lowerCmd) && p.re.MatchString(cmd) {
-				s.add(Finding{Rule: p.rule, File: "package.json (" + hook + ")", Snippet: shorten(cmd), InstallTime: true})
-			}
+		r.script(hook, "", 0)
+	}
+}
+
+// commandRules looks for patterns in a command that runs at install time.
+func (s *scanner) commandRules(file, cmd string, line int) {
+	text := string(foldText([]byte(cmd)).text)
+	lower := []byte(strings.ToLower(text))
+	for _, p := range join(generic, shellPatterns) {
+		if s.expired() {
+			return
 		}
-		for _, m := range scriptFile.FindAllStringSubmatch(cmd, -1) {
-			s.installFiles[path.Clean(strings.TrimPrefix(m[1], "./"))] = true
+		if p.mayMatch(lower) && p.re.MatchString(text) {
+			s.add(Finding{Rule: p.rule, File: file, Line: line, Snippet: shorten(cmd), InstallTime: true})
 		}
 	}
 }
@@ -760,8 +706,13 @@ func (s *scanner) file(f File) {
 		return
 	}
 	l := langOf(f.Path)
+	as, other := s.runsAs[f.Path]
+	if other {
+		l = as
+	}
 	base := path.Base(f.Path)
-	install := s.installFiles[f.Path]
+	level := s.installFiles[f.Path]
+	install := level > 0 && level <= installLevels
 	switch {
 	case l == langPy && (base == "setup.py" && !strings.Contains(f.Path, "/")):
 		install = true
@@ -787,7 +738,7 @@ func (s *scanner) file(f File) {
 			s.add(Finding{Rule: RuleInstallHook, File: f.Path, Snippet: "setup.py overrides install commands (cmdclass)", InstallTime: true})
 		}
 	}
-	if !install && (isAuxiliary(f.Path) || l == langShell) {
+	if !install && level == 0 && !s.lost && (isAuxiliary(f.Path) || l == langShell) {
 		// Tests, docs and examples do not run when the package is used, and
 		// shell scripts only matter when an install hook starts them.
 		return
@@ -803,7 +754,7 @@ func (s *scanner) file(f File) {
 	}
 	set := searches[l]()
 	fold := foldText(text)
-	for _, m := range set.run(fold.text, commentsIn(f.Path), s.expired) {
+	for _, m := range set.run(fold.text, commentsIn(f.Path, l), s.expired) {
 		add(set.patterns[m.pattern].rule, fold.place(m.off))
 	}
 	if s.expired() {
