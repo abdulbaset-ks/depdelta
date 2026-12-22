@@ -111,7 +111,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
 	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
-	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code, typosquat,\nprovenance-lost, non-registry, install-script, recent, new-publisher,\nlicense-denied, license-changed, deprecated, major), comma-separated; overrides the config file")
+	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code,\nnot-inspected, typosquat, provenance-lost, non-registry,\ninstall-script, recent, new-publisher, license-denied, license-changed,\ndeprecated, major), comma-separated; overrides the config file")
 	fset.StringVar(&o.scope, "vulnerability-scope", "all", "which changes the severity in --fail-on counts: all, or runtime to leave out\nvulnerabilities in dev-only dependencies (flags still count for them);\noverrides the config file")
 	fset.StringVar(&o.config, "config", "", "read the config from this file (default: .depdelta.yml in the repository root)")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")
@@ -149,7 +149,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	}
 	code, err := run(ctx, o, positional, env)
 	if err != nil {
-		fmt.Fprintln(env.Stderr, "depdelta:", err)
+		fmt.Fprintln(env.Stderr, "depdelta:", report.Printable(err.Error()))
 		return ExitError
 	}
 	return code
@@ -234,7 +234,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	}
 	if o.offline || o.noInspect {
 		for _, f := range policy.Flags {
-			if f == analyze.FlagMalicious || f == analyze.FlagSuspicious || f == analyze.FlagProvenanceLost || f == analyze.FlagNewPublisher {
+			if f == analyze.FlagMalicious || f == analyze.FlagSuspicious || f == analyze.FlagNotInspected || f == analyze.FlagProvenanceLost || f == analyze.FlagNewPublisher {
 				return 0, fmt.Errorf("%s: %s needs code inspection; remove --offline and --no-inspect", source, f)
 			}
 		}
@@ -328,9 +328,9 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if len(violations) > 0 {
 		if file != nil || o.format != "text" {
 			// The report went elsewhere or is not for people; say why we fail.
-			fmt.Fprintf(env.Stderr, "depdelta: %s: %d problem(s)\n", report.PolicyLabel(data), len(violations))
+			fmt.Fprintf(env.Stderr, "depdelta: %s: %d problem(s)\n", report.Printable(report.PolicyLabel(data)), len(violations))
 			for _, v := range violations {
-				fmt.Fprintln(env.Stderr, "  -", v)
+				fmt.Fprintln(env.Stderr, "  -", report.Printable(v))
 			}
 		}
 		return ExitFailed, nil
@@ -471,15 +471,22 @@ func loadInputs(ctx context.Context, o options, args []string, forced lockfile.F
 			}
 		}
 		c := &candidate{path: p, format: format}
-		if c.oldData, c.oldExists, err = repo.Show(ctx, baseCommit, p); err != nil {
+		c.oldData, c.oldExists, err = repo.ShowRegular(ctx, baseCommit, p)
+		if errors.Is(err, gitutil.ErrNotRegular) {
+			// Replacing a link with a real lockfile is an improvement: judge
+			// the new file on its own instead of refusing it.
+			*skipped = append(*skipped, fmt.Sprintf("%v; everything in the new file is shown as added", err))
+			c.oldExists, err = false, nil
+		}
+		if err != nil {
 			return nil, err
 		}
 		if headCommit != "" {
-			if c.newData, c.newExist, err = repo.Show(ctx, headCommit, p); err != nil {
+			if c.newData, c.newExist, err = repo.ShowRegular(ctx, headCommit, p); err != nil {
 				return nil, err
 			}
 		} else {
-			c.newData, err = os.ReadFile(filepath.Join(repo.Root, filepath.FromSlash(p)))
+			c.newData, err = readRegular(filepath.Join(repo.Root, filepath.FromSlash(p)), p)
 			switch {
 			case err == nil:
 				c.newExist = true
@@ -581,7 +588,10 @@ func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(env.Dir, p)
 		}
-		data, err := os.ReadFile(p)
+		if err := insideDir(env.Dir, p); err != nil {
+			return nil, "", err
+		}
+		data, err := readRegular(p, arg)
 		if err == nil {
 			return data, arg, nil
 		}
@@ -607,7 +617,7 @@ func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format
 		if err != nil {
 			return nil, "", err
 		}
-		data, ok, err := repo.Show(ctx, commit, rel)
+		data, ok, err := repo.ShowRegular(ctx, commit, rel)
 		if err != nil {
 			return nil, "", err
 		}
@@ -638,6 +648,47 @@ func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format
 		return nil, err
 	}
 	return []analyze.Input{in}, nil
+}
+
+// readRegular reads a lockfile from disk. It refuses a symbolic link and
+// anything else that is not a regular file: in CI the work tree is the pull
+// request's, and a link it plants there must not make depdelta read (and
+// report on) a file outside it. name is how the file is called in errors.
+func readRegular(path, name string) ([]byte, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	refused := fmt.Errorf("refusing to read %s: it is a symbolic link or not a regular file", name)
+	if !before.Mode().IsRegular() {
+		return nil, refused
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// The file may have been swapped for a link since the check.
+	if after, err := f.Stat(); err != nil || !os.SameFile(before, after) {
+		return nil, refused
+	}
+	return io.ReadAll(f)
+}
+
+// insideDir refuses a path that is written as inside dir but leaves it
+// through a symbolic link to a folder.
+func insideDir(dir, path string) error {
+	within := func(base, p string) bool {
+		rel, err := filepath.Rel(base, p)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	parent := filepath.Dir(path)
+	if within(dir, parent) && !within(realPath(dir), realPath(parent)) {
+		if _, err := os.Stat(parent); err == nil {
+			return fmt.Errorf("refusing to read %s: its folder is a symbolic link that leaves %s", path, dir)
+		}
+	}
+	return nil
 }
 
 func parsePair(path string, format lockfile.Format, oldData, newData []byte) (analyze.Input, error) {

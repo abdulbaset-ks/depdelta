@@ -74,6 +74,24 @@ func (r *Repo) MergeBase(ctx context.Context, a, b string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// ErrNotRegular is returned for a path that is a symbolic link, a submodule
+// or a folder in a commit.
+var ErrNotRegular = errors.New("is a symbolic link or not a regular file")
+
+// ShowRegular is Show for files that must be regular. git stores a symbolic
+// link as a file holding the target's path, which is not what a tool that
+// opens the link would read.
+func (r *Repo) ShowRegular(ctx context.Context, commit, path string) (data []byte, exists bool, err error) {
+	out, err := r.git(ctx, "ls-tree", "-z", commit, "--", path)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(out) > 0 && !bytes.HasPrefix(out, []byte("100")) { // file modes are 100644 and 100755
+		return nil, true, fmt.Errorf("refusing to read %s at %.12s: it %w", path, commit, ErrNotRegular)
+	}
+	return r.Show(ctx, commit, path)
+}
+
 // Show returns a file's content at a commit. path is relative to the
 // repository root with forward slashes. exists is false when the file is
 // not in that commit.
