@@ -52,12 +52,17 @@ fail-on: high
 
 A list of flags that make the run fail when any changed package carries one.
 The names are the flags of `--fail-on`: `malicious-code`, `suspicious-code`,
-`typosquat`, `provenance-lost`, `non-registry`, `new-publisher`, `install-script`, `recent`,
+`not-inspected`, `typosquat`, `provenance-lost`, `non-registry`, `new-publisher`, `install-script`, `recent`,
 `license-denied`, `license-changed`, `deprecated` and `major`.
 
 ```yaml
 fail-on-flags: [malicious-code, typosquat, provenance-lost]
 ```
+
+`malicious-code` and `suspicious-code` also fail on a package that is
+`not-inspected`: code nobody looked at cannot pass a check for bad code. The
+exception is a version the registry does not know, such as a private package.
+Add `not-inspected` to fail on those too.
 
 `license-denied` needs a `licenses` section, since without one nothing is
 ever denied.

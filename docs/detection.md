@@ -8,10 +8,15 @@ and how that was measured.
 
 1. The new version, and the version it replaces, are downloaded from the
    registry and checked against the registry's digest (sha512 for npm, sha256
-   for PyPI). For PyPI the source distribution is preferred, because it holds
-   `setup.py`, the code that runs at install time.
-2. Archives are read in memory with size limits. Nothing is installed, written
-   to disk or run.
+   for PyPI). When a change adds several versions of a package, each is
+   inspected. For PyPI that means the source distribution, which holds
+   `setup.py`, the code that runs at install time, and the wheels, which pip
+   prefers and which need not hold the same code: see
+   [Wheels](#wheels).
+2. Archives are read as they arrive, with [limits](#limits). Nothing is
+   installed or run, and no file is unpacked to disk. A zip archive (a wheel)
+   over 32 MB is kept in a temporary file while it is read, because a zip can
+   only be read once it is complete.
 3. Rules find behaviors: network access, running programs, reading
    credentials or all environment variables, collecting host details,
    decoding and running hidden strings, obfuscation, code hidden after long
@@ -86,22 +91,68 @@ chose), and it is not looked up by name either, since the registry package
 of the same name is other code. Such a package gets the `non-registry` flag
 instead, with its source and host in the report, for a human to review.
 
+### Limits
+
+A package that was not fully inspected is flagged `not-inspected`, with the
+reason, and fails `--fail-on malicious-code` and `suspicious-code`. That
+happens when:
+
+- the registry does not know the version, or the archive cannot be downloaded;
+- the archive is over 256 MB, damaged, does not match its digest, unpacks to
+  over 2 GB or holds more than 100,000 files;
+- a code file is over 16 MB, or the package holds more than 128 MB of code
+  (tests, docs and examples do not count unless an install script runs them);
+- npm's `package.json` does not parse;
+- a zip entry cannot be unpacked;
+- downloading and inspecting the version takes over three minutes;
+- the change adds more than 200 new package versions.
+
+**The 404 exception.** A version the registry answers "not found" for is
+flagged and named in the report, but does not fail `malicious-code` or
+`suspicious-code`. That is the normal answer for a private package, and
+failing on it would keep every project that uses one permanently red. It
+leaves a gap: depdelta cannot tell a private package from a public one that
+was removed, or that your own registry serves and the public one does not, and
+nobody looked at the code of any of them. Use `--fail-on not-inspected` with
+`ignore` entries for your private packages to close it. Every other reason
+fails, including a refused download (HTTP 401 or 403), a server error, a
+timeout, and an archive that the registry lists but does not have.
+
+Large files that are not code (native binaries, data, images, source maps)
+do not count: only their type is looked at. The limits come from
+measurements. Among about 1,800 popular and random legitimate releases, 112
+have a file over 2 MB and 17 have a code file over 2 MB, but the largest code
+file is 12 MB and the most code in one package is 86 MB.
+
+What the limits do not cover: a file whose name does not say that it is code
+is not scanned, whatever its size.
+
+### Wheels
+
+A PyPI release can have a hundred wheels, one for each system, processor and
+Python version. depdelta inspects all of them when there are up to four.
+Otherwise it inspects one for each of Linux, Windows, macOS and "any" (pure
+Python), choosing the most common processor and the newest Python version, and
+a note in the report says how many were left out. A payload that is only in one of
+the wheels left out is not seen. Each archive is judged on its own, against
+the same kind of archive of the version it replaces.
+
 ## Accuracy
 
-Measured on 2026-12-14 with real malware from the
+Measured on 2026-12-22 with real malware from the
 [Datadog malicious software packages dataset](https://github.com/DataDog/malicious-software-packages-dataset)
 and real legitimate packages downloaded from npm and PyPI.
 
 | Sample | Count | Flagged | Malicious verdict | v0.3.0 (flagged / malicious) |
 |---|---|---|---|---|
 | Malicious npm packages (new) | 378 | 84% | 55% | 84% / 55% |
-| Hijacked npm releases, as a new package | 299 | 86% | 64% | 83% / 64% |
+| Hijacked npm releases, as a new package | 299 | 86% | 65% | 83% / 64% |
 | Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 75% | 94% / 63% |
 | Malicious PyPI packages (new) | 398 | 87% | 71% | 87% / 71% |
 | Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 88% / 38%, 81% / 38% |
 | Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
 | Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% | 0.3% / 0%, 0% / 0% |
-| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0.3% | 0% / 0% | 4.0% / 0%, 0.3% / 0% |
+| Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0% | 0% / 0% | 4.0% / 0%, 0.3% / 0% |
 | Less popular npm packages (rank 3,000+, random) | 295 | 1.0% | 0% | 1.0% / 0% |
 | Less popular PyPI packages (rank 3,000+, random) | 295 | 5.4% | 0.3% | 5.4% / 0.3% |
 
@@ -117,6 +168,10 @@ flagged for:
   run their payload from it are now caught.
 - Writes to editor, agent and CI configuration (`.vscode/`, `.claude/`,
   `.cursor/rules`, `.github/workflows`) count as persistence.
+- Code files are read whole up to 16 MB instead of 2 MB. That made the
+  verdict of two hijacked npm releases malicious, whose payload is in a file
+  over 2 MB, and ended a false alarm on a PyPI upgrade that was too large to
+  read before. No legitimate package in the evaluation is `not-inspected`.
 
 "Flagged" means a malicious or suspicious verdict.
 

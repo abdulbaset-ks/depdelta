@@ -153,6 +153,13 @@ number of **flags**:
   rarely in real packages. Recommended in CI.
 - `suspicious-code`: the new code does something risky worth a human look
   (about 3% of legitimate new packages, more for PyPI).
+- `not-inspected`: the code of a new version could not be inspected, or not
+  all of it, so nothing says it is clean. The report gives the reason, for
+  example an archive that is too large, damaged or not in the registry.
+  `malicious-code` and `suspicious-code` fail on it too, except for a version
+  the registry does not know (HTTP 404), such as a private package. Name
+  `not-inspected` to fail on those as well. Excuse a package you reviewed
+  yourself with an `ignore` entry in the [config file](#repository-config).
 - `typosquat`: a new package's name imitates a popular package.
 - `provenance-lost`: the previous version had npm provenance or trusted
   publishing and the new one does not.
@@ -300,7 +307,7 @@ jobs:
 ```
 
 The action compares the pull request with its base branch, posts the report as
-a comment (and updates that same comment on every push), and adds it to the
+a comment (and updates its own comment on every push), and adds it to the
 job summary. If no lockfile changed, it stays quiet.
 
 | Input | Default | Meaning |
@@ -374,7 +381,8 @@ Notes:
    itself.
 4. For npm, PyPI and crates.io, each new version and the version it replaces
    are downloaded from the registry, checked against the registry's digest and
-   read in memory; nothing is installed or run. Rules look for behaviors and,
+   read without unpacking them to disk; nothing is installed or run. For PyPI
+   that is the source archive and up to four wheels. Rules look for behaviors and,
    more importantly, combinations of them in one place (reading environment
    variables *and* sending data out from an install script). Behavior the
    previous version already had is not reported. An upgrade that adds a
@@ -392,7 +400,11 @@ Only package names and versions are sent to these services, never your code.
 - Code inspection is pattern based. It catches common malware, not a careful
   targeted attack; a clean result is not a guarantee. Go modules are not
   inspected (Go runs no code at install time).
-- Inspection covers up to 200 changed packages per run, and archives up to 64 MB.
+- Inspection covers up to 200 new package versions per run, archives up to
+  256 MB and three minutes per version. What goes over is flagged
+  `not-inspected`. A PyPI release with more than four wheels has one per
+  system inspected, which a note in the report says.
+- A lockfile that is a symbolic link, or not a regular file, is refused.
 - `requirements.txt` lines without an exact `==` pin cannot be checked and are
   reported as skipped. Pin your dependencies, for example with `pip-compile`
   or `uv pip compile`.

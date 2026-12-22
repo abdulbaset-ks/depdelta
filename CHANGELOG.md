@@ -3,6 +3,49 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+Security:
+
+- New flag `not-inspected`: a new version whose code could not be inspected,
+  or not all of it, no longer looks like a clean one. Every report names the
+  package and the reason: an archive that is too large, damaged, missing or
+  failed its digest check, a `package.json` that does not parse, code over
+  the size limits, a package that takes over three minutes, a failure of the
+  inspector, or more than 200 new versions in one change. `--fail-on
+  malicious-code` and `suspicious-code` fail on it. **This can fail builds
+  that passed before**, for example when the registry refuses a download.
+  The one exception is a version the registry does not know (HTTP 404),
+  which is normal for a private package: it is named in the report, but only
+  `--fail-on not-inspected` fails on it. Large files that are not code do not
+  count.
+- Archives are inspected while they download instead of being held in memory,
+  up to 256 MB (was 64 MB), which covers npm packages that ship a program for
+  one platform. Findings are only used after the digest check. A zip archive
+  over 32 MB goes to a temporary file, which is deleted after reading.
+- Code files are inspected up to 16 MB (was 2 MB), and up to 128 MB of code
+  per package.
+- Every new version a change adds is inspected, not only the newest, each
+  against the closest version it replaces. The same goes for the publish
+  date, license and deprecation checks. With several new versions, JSON lists
+  each under `versions`, and notes name the version they are about.
+- PyPI wheels are inspected next to the source archive: all of them when a
+  release has up to four, otherwise one per system.
+- Payloads can no longer hide from the inspection behind a second top-level
+  folder in an npm archive, tar entries of an unusual type, zip entries with
+  unsupported compression or marked as links, a byte order mark or an
+  unexpected field type in `package.json`, or characters whose lower case has
+  another length.
+- Lockfiles that are symbolic links or not regular files are refused, in the
+  work tree, in commits and on the command line. Errors about a lockfile no
+  longer quote its content.
+- Control characters from lockfiles and packages are replaced in text and
+  Markdown reports and in log lines, along with text GitHub Actions would
+  read as a command.
+- The GitHub Action only updates a comment written by its own account, and
+  rejects revisions that start with `-` or hold control characters.
+- Several scans took time that grew with the square of the file size.
+
 ## 0.4.0 - 2026-12-14
 
 - Dev dependencies: changes whose new versions are needed only for
