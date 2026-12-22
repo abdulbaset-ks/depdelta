@@ -9,10 +9,8 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -240,17 +238,28 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		}
 	}
 
-	var skippedFiles []string
-	var baseCommit string
-	inputs, err := loadInputs(ctx, o, args, forced, env, &skippedFiles, &baseCommit)
+	// Without publish dates, licenses and deprecation these can never fail.
+	for _, f := range policy.Flags {
+		switch f {
+		case analyze.FlagRecent, analyze.FlagDeprecated, analyze.FlagLicenseChanged:
+			if o.offline || o.noMetadata {
+				return 0, fmt.Errorf("%s: %s needs package metadata; remove --offline and --no-metadata", source, f)
+			}
+			if f == analyze.FlagRecent && minAge == 0 {
+				return 0, fmt.Errorf("%s: recent never fails with --min-age 0; give an age such as 7d", source)
+			}
+		}
+	}
+
+	in, err := loadInputs(ctx, o, args, forced, env)
 	if err != nil {
 		return 0, err
 	}
 	// A change that edits the config also edits the policy that judges it.
 	// Say so, so a reviewer looks at that edit too.
 	var configNotes []string
-	if baseCommit != "" {
-		configNotes = configChanges(ctx, o, env, baseCommit)
+	if in.baseCommit != "" {
+		configNotes = configChanges(ctx, o, env, in.baseCommit)
 	}
 
 	opts := analyze.Options{MinAge: minAge, Now: env.Now}
@@ -267,11 +276,15 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 			opts.Registry = reg
 		}
 	}
-	res, err := analyze.Run(ctx, inputs, opts)
+	res, err := analyze.Run(ctx, in.inputs, opts)
+	if ctx.Err() != nil {
+		return 0, errors.New("interrupted before the check was complete; no report was written")
+	}
 	if err != nil {
 		return 0, err
 	}
-	res.Notes = append(skippedFiles, res.Notes...)
+	res.Notes = append(in.notes, res.Notes...)
+	res.Unread = in.unread
 	res.ConfigChanges = configNotes
 	if cfg != nil {
 		res.ApplyLicensePolicy(cfg.Licenses)
@@ -388,186 +401,6 @@ func parseAge(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid --min-age %q (examples: 7d, 72h, 0)", s)
 	}
 	return d, nil
-}
-
-func loadInputs(ctx context.Context, o options, args []string, forced lockfile.Format, env Env, skipped *[]string, baseOut *string) ([]analyze.Input, error) {
-	if len(args) == 2 && o.base == "" && o.head == "" {
-		return loadPair(ctx, args[0], args[1], forced, env)
-	}
-	if len(args) > 2 || (len(args) == 2 && o.base == "") {
-		return nil, errors.New("give either OLD NEW, or --base REF with optional paths (see --help)")
-	}
-	if o.head != "" && o.base == "" {
-		return nil, errors.New("--head needs --base")
-	}
-	repo, err := gitutil.Open(ctx, env.Dir)
-	if err != nil {
-		return nil, err
-	}
-	base := o.base
-	if base == "" {
-		base = "HEAD"
-	}
-	baseCommit, err := repo.Resolve(ctx, base)
-	if err != nil {
-		return nil, err
-	}
-	headCommit := ""
-	if o.head != "" {
-		if headCommit, err = repo.Resolve(ctx, o.head); err != nil {
-			return nil, err
-		}
-	}
-	// Compare against the merge base, like "git diff base...head", so changes
-	// made on the base branch since are not reported in reverse.
-	other := headCommit
-	if other == "" {
-		other = "HEAD"
-	}
-	if mb, err := repo.MergeBase(ctx, baseCommit, other); err == nil {
-		baseCommit = mb
-	}
-	*baseOut = baseCommit
-
-	var paths []string
-	if len(args) > 0 {
-		for _, a := range args {
-			p := a
-			if !filepath.IsAbs(p) {
-				p = filepath.Join(env.Dir, p)
-			}
-			rel, err := repo.Rel(p)
-			if err != nil {
-				return nil, err
-			}
-			paths = append(paths, rel)
-		}
-	} else {
-		changed, err := repo.Changed(ctx, baseCommit, headCommit)
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range changed {
-			if _, ok := lockfile.Detect(p); ok && !ignoredPath(p) {
-				paths = append(paths, p)
-			}
-		}
-		sort.Strings(paths)
-	}
-
-	type candidate struct {
-		path                string
-		format              lockfile.Format
-		oldData, newData    []byte
-		oldExists, newExist bool
-	}
-	var cands []*candidate
-	for _, p := range paths {
-		format := forced
-		if format == "" {
-			var ok bool
-			if format, ok = lockfile.Detect(p); !ok {
-				return nil, fmt.Errorf("%s: unknown lockfile type; use --type", p)
-			}
-		}
-		c := &candidate{path: p, format: format}
-		c.oldData, c.oldExists, err = repo.ShowRegular(ctx, baseCommit, p)
-		if errors.Is(err, gitutil.ErrNotRegular) {
-			// Replacing a link with a real lockfile is an improvement: judge
-			// the new file on its own instead of refusing it.
-			*skipped = append(*skipped, fmt.Sprintf("%v; everything in the new file is shown as added", err))
-			c.oldExists, err = false, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if headCommit != "" {
-			if c.newData, c.newExist, err = repo.ShowRegular(ctx, headCommit, p); err != nil {
-				return nil, err
-			}
-		} else {
-			c.newData, err = readRegular(filepath.Join(repo.Root, filepath.FromSlash(p)), p)
-			switch {
-			case err == nil:
-				c.newExist = true
-			case !errors.Is(err, fs.ErrNotExist):
-				return nil, err
-			}
-		}
-		cands = append(cands, c)
-	}
-
-	// A lockfile migration (yarn.lock to pnpm-lock.yaml, requirements.txt to
-	// uv.lock) deletes one lockfile and adds another in the same folder.
-	// Compare the two, instead of reporting everything removed and re-added.
-	if len(args) == 0 {
-		type group struct{ deleted, added []*candidate }
-		groups := map[string]*group{}
-		for _, c := range cands {
-			key := path.Dir(c.path) + "|" + string(c.format.Ecosystem())
-			if groups[key] == nil {
-				groups[key] = &group{}
-			}
-			switch {
-			case c.oldExists && !c.newExist:
-				groups[key].deleted = append(groups[key].deleted, c)
-			case !c.oldExists && c.newExist:
-				groups[key].added = append(groups[key].added, c)
-			}
-		}
-		paired := map[*candidate]bool{}
-		var migrations []analyze.Input
-		for _, g := range groups {
-			if len(g.deleted) != 1 || len(g.added) != 1 || g.deleted[0].format == g.added[0].format {
-				continue
-			}
-			from, to := g.deleted[0], g.added[0]
-			before, err := lockfile.Parse(from.path, from.format, from.oldData)
-			if err != nil {
-				*skipped = append(*skipped, fmt.Sprintf("skipped the old version of %v", err))
-				continue
-			}
-			after, err := lockfile.Parse(to.path, to.format, to.newData)
-			if err != nil {
-				*skipped = append(*skipped, fmt.Sprintf("skipped %v", err))
-				continue
-			}
-			after.Warnings = append([]string{fmt.Sprintf("compared with %s, which this change removes (lockfile migration)", from.path)}, after.Warnings...)
-			migrations = append(migrations, analyze.Input{Before: before, After: after})
-			paired[from], paired[to] = true, true
-		}
-		var rest []*candidate
-		for _, c := range cands {
-			if !paired[c] {
-				rest = append(rest, c)
-			}
-		}
-		cands = rest
-		var inputs []analyze.Input
-		for _, c := range cands {
-			in, err := parsePair(c.path, c.format, c.oldData, c.newData)
-			if err != nil {
-				// Found by searching the repository, not named by the user:
-				// a broken file (often a test fixture) should not stop the run.
-				*skipped = append(*skipped, "skipped "+err.Error())
-				continue
-			}
-			inputs = append(inputs, in)
-		}
-		inputs = append(inputs, migrations...)
-		sort.SliceStable(inputs, func(i, j int) bool { return inputs[i].After.Path < inputs[j].After.Path })
-		return inputs, nil
-	}
-
-	var inputs []analyze.Input
-	for _, c := range cands {
-		in, err := parsePair(c.path, c.format, c.oldData, c.newData)
-		if err != nil {
-			return nil, err
-		}
-		inputs = append(inputs, in)
-	}
-	return inputs, nil
 }
 
 // ignoredPath skips lockfiles inside dependency folders and test fixtures
