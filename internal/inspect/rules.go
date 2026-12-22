@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -88,6 +89,11 @@ type pattern struct {
 	rule    Rule
 	re      *regexp.Regexp
 	needles [][]byte
+	// required holds what the expression cannot match without: see required.
+	required [][][]byte
+	// quick, when set, rules out more places: every match has what it looks
+	// for. It gets the text in lower case.
+	quick func(lower []byte) bool
 	// valid, when set, rejects matches the expression cannot rule out.
 	valid func(match []byte) bool
 }
@@ -99,6 +105,13 @@ func pat(rule Rule, needles, expr string) pattern {
 	for _, n := range strings.Split(needles, "|") {
 		p.needles = append(p.needles, []byte(n))
 	}
+	for _, list := range required(expr) {
+		var l [][]byte
+		for _, s := range list {
+			l = append(l, []byte(s))
+		}
+		p.required = append(p.required, l)
+	}
 	return p
 }
 
@@ -107,6 +120,25 @@ func pats(ps ...pattern) []pattern { return ps }
 func withValid(p pattern, valid func([]byte) bool) pattern {
 	p.valid = valid
 	return p
+}
+
+func withQuick(p pattern, quick func([]byte) bool) pattern {
+	p.quick = quick
+	return p
+}
+
+// digitAfterScheme finds "://" with a digit after it.
+func digitAfterScheme(b []byte) bool {
+	for {
+		i := bytes.Index(b, []byte("://"))
+		if i < 0 || i+3 == len(b) {
+			return false
+		}
+		if c := b[i+3]; c >= '0' && c <= '9' {
+			return true
+		}
+		b = b[i+3:]
+	}
 }
 
 // publicIP accepts a URL whose host is a public IPv4 address: loopback,
@@ -142,41 +174,6 @@ var reservedNets = []netip.Prefix{
 	netip.MustParsePrefix("8.8.8.8/32"),
 	netip.MustParsePrefix("8.8.4.4/32"),
 	netip.MustParsePrefix("9.9.9.9/32"),
-}
-
-// find returns the offset of the first match in text, or -1. The
-// expression only runs on a window around each keyword hit, which keeps
-// large and minified files fast. Every pattern matches within a few hundred
-// bytes, so the window loses nothing.
-func (p pattern) find(text, lower []byte, from, to int) int {
-	const window = 512
-	best := -1
-	to = min(to, len(lower))
-	for _, n := range p.needles {
-		for i, hits := from, 0; i < to && hits < 200; hits++ {
-			j := bytes.Index(lower[i:min(len(lower), to+len(n)-1)], n)
-			if j < 0 {
-				break
-			}
-			at := i + j
-			if best >= 0 && at > best {
-				break
-			}
-			lo := max(0, at-window)
-			if nl := bytes.LastIndexByte(text[lo:at], '\n'); nl >= 0 {
-				lo += nl + 1 // start at a line start so ^ anchors behave
-			}
-			hi := min(len(text), at+len(n)+window)
-			if loc := p.re.FindIndex(text[lo:hi]); loc != nil && (p.valid == nil || p.valid(text[lo+loc[0]:lo+loc[1]])) && !inComment(text, lo+loc[0]) {
-				if best < 0 || lo+loc[0] < best {
-					best = lo + loc[0]
-				}
-				break
-			}
-			i = at + len(n)
-		}
-	}
-	return best
 }
 
 // inComment reports a match on a line that starts as a comment. Comments
@@ -229,7 +226,7 @@ var generic = join(
 		pat(RuleExfil, "webhook.site|pipedream.net|requestbin|hookbin|requestcatcher|beeceptor", `(?i)webhook\.site|\.pipedream\.net|requestbin\.(?:com|net|io)|hookbin\.com|\.requestcatcher\.com|\.beeceptor\.com`),
 		pat(RuleExfil, "burpcollaborator|oastify|.oast.|interact", `(?i)burpcollaborator\.net|\.oastify\.com|\.oast\.(?:pro|live|site|online|fun|me)\b|interact\.sh|\.interactsh\.com`),
 		pat(RuleExfil, "canarytokens|dnslog.cn|ceye.io|trycloudflare", `(?i)canarytokens\.com|dnslog\.cn|\.ceye\.io|\.trycloudflare\.com`),
-		withValid(pat(RuleIPURL, "://", `(?i)\b(?:https?|tcp|ws)://(?:\d{1,3}\.){3}\d{1,3}\b`), publicIP),
+		withValid(withQuick(pat(RuleIPURL, "://", `(?i)\b(?:https?|tcp|ws)://(?:\d{1,3}\.){3}\d{1,3}\b`), digitAfterScheme), publicIP),
 		pat(RuleSecretFiles, ".ssh", `\.ssh/id_(?:rsa|ed25519|ecdsa|dsa)\b|\.ssh[/\\]+id_`),
 		pat(RuleSecretFiles, ".aws|.docker|.kube|.git-credentials|.pypirc", `\.aws[/\\]+credentials|\.docker[/\\]+config\.json|\.kube[/\\]+config|\.git-credentials|\.pypirc`),
 		pat(RuleSecretFiles, "/etc/shadow", `(?i)/etc/shadow\b`),
@@ -255,6 +252,14 @@ var generic = join(
 		pat(RuleMiner, "donate-level", `(?i)--donate-level\b`),
 	),
 )
+
+// searches find the patterns for each language.
+var searches = map[lang]func() *search{
+	langJS:    sync.OnceValue(func() *search { return newSearch(join(generic, jsPatterns)) }),
+	langPy:    sync.OnceValue(func() *search { return newSearch(join(generic, pyPatterns)) }),
+	langRust:  sync.OnceValue(func() *search { return newSearch(join(generic, rustPatterns)) }),
+	langShell: sync.OnceValue(func() *search { return newSearch(join(generic, shellPatterns)) }),
+}
 
 // Settings files that make an editor, an AI coding agent or CI run a
 // command later: a VS Code task that runs when a folder opens, Claude Code
@@ -788,17 +793,7 @@ func (s *scanner) file(f File) {
 			}
 		}
 	}
-	var set []pattern
-	switch l {
-	case langJS:
-		set = join(generic, jsPatterns)
-	case langPy:
-		set = join(generic, pyPatterns)
-	case langRust:
-		set = join(generic, rustPatterns)
-	case langShell:
-		set = join(generic, shellPatterns)
-	default:
+	if l == langNone {
 		return
 	}
 	if install && l == langPy && base == "setup.py" {
@@ -815,23 +810,17 @@ func (s *scanner) file(f File) {
 		s.missFile(f)
 	}
 	text := f.Data
-	lower := lowerASCII(text)
 	lines := newLineIndex(text)
 	add := func(rule Rule, off int) {
 		line, snippet := lines.at(off)
 		s.add(Finding{Rule: rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install, Region: off / RegionSize})
 	}
-	for _, p := range set {
-		// Each region is searched once, so large files cost no more than
-		// one pass per keyword.
-		for start := 0; start < len(text); start += RegionSize {
-			if s.expired() {
-				return
-			}
-			if off := p.find(text, lower, start, start+RegionSize); off >= 0 {
-				add(p.rule, off)
-			}
-		}
+	set := searches[l]()
+	for _, m := range set.run(text, s.expired) {
+		add(set.patterns[m.pattern].rule, m.off)
+	}
+	if s.expired() {
+		return
 	}
 	if l == langJS {
 		if off, n := countObfuscatorIdents(text); n >= 40 {
@@ -859,23 +848,75 @@ func (s *scanner) file(f File) {
 // malware passes one to the miner it starts. It returns the offset of the
 // address, or -1.
 func findMoneroAddress(b []byte) int {
-	for i := 0; i < len(b); i++ {
-		if b[i] != '"' && b[i] != '\'' && b[i] != '`' {
+	found := -1
+	longRuns(b, isBase58Char, 95, func(start, end int) bool {
+		n := end - start
+		if start == 0 || end == len(b) || n != 95 && n != 106 || b[start] != '4' && b[start] != '8' ||
+			!(b[start+1] >= '0' && b[start+1] <= '9' || b[start+1] == 'A' || b[start+1] == 'B') {
+			return true
+		}
+		if q := b[start-1]; classes[q]&isQuoteChar != 0 && b[end] == q && mixedBase58(b[start:end]) {
+			found = start
+		}
+		return found < 0
+	})
+	return found
+}
+
+// longRuns calls fn with every longest run of at least n bytes of a class,
+// in order, until fn returns false. A run that long covers one of every n
+// positions, so most of the text is never looked at.
+func longRuns(b []byte, class uint8, n int, fn func(start, end int) bool) {
+	from := 0 // nothing before it is part of a run not yet seen
+	for i := n - 1; i < len(b); {
+		if classes[b[i]]&class == 0 {
+			from = i + 1
+			i += n
 			continue
 		}
-		j := i + 1
-		for j < len(b) && isBase58(b[j]) {
-			j++
+		start := i
+		for start > from && classes[b[start-1]]&class != 0 {
+			start--
 		}
-		n := j - i - 1
-		if j < len(b) && b[j] == b[i] && (n == 95 || n == 106) && (b[i+1] == '4' || b[i+1] == '8') &&
-			(b[i+2] >= '0' && b[i+2] <= '9' || b[i+2] == 'A' || b[i+2] == 'B') && mixedBase58(b[i+1:j]) {
-			return i + 1
+		end := i + 1
+		for end < len(b) && classes[b[end]]&class != 0 {
+			end++
 		}
-		i = j - 1
+		if end-start >= n && !fn(start, end) {
+			return
+		}
+		from = end + 1
+		i = end + n
 	}
-	return -1
 }
+
+// Classes of bytes, as bits in classes.
+const (
+	isBase58Char uint8 = 1 << iota
+	isBase64Char
+	isHexChar
+	isQuoteChar
+	isSpecifierChar
+	isWordChar // A to Z, a to z, 0 to 9 and _
+)
+
+var classes = func() (t [256]uint8) {
+	for i := range t {
+		c := byte(i)
+		set := func(class uint8, ok bool) {
+			if ok {
+				t[i] |= class
+			}
+		}
+		set(isBase58Char, isBase58(c))
+		set(isBase64Char, isAlnum(c) || c == '+' || c == '/' || c == '=')
+		set(isHexChar, isHex(c))
+		set(isQuoteChar, c == '"' || c == '\'' || c == '`')
+		set(isSpecifierChar, isAlnum(c) || strings.IndexByte("@/._-~:+", c) >= 0)
+		set(isWordChar, isAlnum(c) || c == '_')
+	}
+	return t
+}()
 
 func isBase58(c byte) bool {
 	return isAlnum(c) && c != '0' && c != 'O' && c != 'I' && c != 'l'
@@ -978,37 +1019,41 @@ func countHexEscapeRuns(b []byte) (first, n int) {
 // findEncodedBlob finds a quoted string of 300+ base64 characters or 400+
 // hex digits that is not a data: URL. It returns -1 when there is none.
 func findEncodedBlob(b []byte) int {
-	run, start := 0, 0
-	allHex := true
-	for i := 0; i <= len(b); i++ {
-		var c byte
-		if i < len(b) {
-			c = b[i]
+	found := -1
+	longRuns(b, isBase64Char, 300, func(start, end int) bool {
+		if start == 0 || classes[b[start-1]]&isQuoteChar == 0 {
+			return true
 		}
-		if i < len(b) && (isAlnum(c) || c == '+' || c == '/' || c == '=') {
-			if run == 0 {
-				start, allHex = i, true
-			}
-			allHex = allHex && isHex(c)
-			run++
-			continue
+		if end-start < 400 && allHex(b[start:end]) {
+			return true
 		}
-		if (run >= 300 && !allHex) || (run >= 400 && allHex) {
-			quoted := start > 0 && (b[start-1] == '"' || b[start-1] == '\'' || b[start-1] == '`')
-			dataURL := start >= 7 && bytes.HasSuffix(b[:start], []byte("base64,"))
-			if quoted && !dataURL {
-				return start
-			}
+		if start >= 7 && bytes.HasSuffix(b[:start], []byte("base64,")) {
+			return true
 		}
-		run = 0
+		found = start
+		return false
+	})
+	return found
+}
+
+func allHex(b []byte) bool {
+	for _, c := range b {
+		if classes[c]&isHexChar == 0 {
+			return false
+		}
 	}
-	return -1
+	return true
 }
 
 // isAuxiliary reports test, documentation, example and benchmark files.
 func isAuxiliary(p string) bool {
-	parts := strings.Split(strings.ToLower(p), "/")
-	for _, d := range parts[:len(parts)-1] {
+	base := strings.ToLower(p)
+	for {
+		d, rest, nested := strings.Cut(base, "/")
+		if !nested {
+			break
+		}
+		base = rest
 		switch d {
 		case "scripts", "deploy", "docker", "ci", ".github", ".devcontainer", ".circleci", "test cases",
 			"system_test", "system_tests", "e2e", "integration_tests", "fuzz", "testdata", "test_data",
@@ -1017,7 +1062,6 @@ func isAuxiliary(p string) bool {
 			return true
 		}
 	}
-	base := parts[len(parts)-1]
 	return strings.HasPrefix(base, "test_") || strings.HasSuffix(base, "_test.py") || base == "conftest.py" ||
 		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.")
 }
@@ -1069,20 +1113,6 @@ func snippetAt(text []byte, off int) string {
 		end = min(end, off+100)
 	}
 	return shorten(string(text[start:end]))
-}
-
-// lowerASCII lower-cases A to Z only. Unlike bytes.ToLower it never changes
-// the length (U+212A, the Kelvin sign, is three bytes and its lower case
-// one), so offsets into the result are offsets into the text.
-func lowerASCII(b []byte) []byte {
-	out := make([]byte, len(b))
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		out[i] = c
-	}
-	return out
 }
 
 // Shorten makes text from a package fit to show: printable, on one line, at
