@@ -37,14 +37,14 @@ func (s *scanner) dependencyUse(files []File) {
 	}
 	s.codeDigest(files, version)
 	for manifest, deps := range declared {
-		var u usage
+		u := newUsage(manifestEcosystem(manifest), deps)
 		switch manifestEcosystem(manifest) {
 		case lockfile.Npm:
-			u = npmUsage(files, s.expired)
+			u.npm(files, s.expired)
 		case lockfile.PyPI:
-			u = pyUsage(files, s.expired)
+			u.py(files, s.expired)
 		case lockfile.CratesIO:
-			u = rustUsage(files, s.expired)
+			u.rust(files, s.expired)
 		}
 		if s.expired() {
 			return // an unfinished search would call used dependencies unused
@@ -65,13 +65,39 @@ func (s *scanner) dependencyUse(files []File) {
 
 // usage is what a package's own files load.
 type usage struct {
-	names   map[string]bool // module names mentioned, lower case
+	names   map[string]bool // the names looked for, lower case, and whether a file mentions them
 	peers   map[string]bool // npm peerDependencies
 	code    int             // code files searched
 	dynamic string          // a file that loads modules by computed name
+	room    []byte
 }
 
-func (u usage) uses(eco lockfile.Ecosystem, dep string) bool {
+// newUsage prepares a search for the names code may use for deps.
+func newUsage(eco lockfile.Ecosystem, deps []string) *usage {
+	u := &usage{names: map[string]bool{}, peers: map[string]bool{}}
+	for _, d := range deps {
+		for _, n := range importNames(eco, d) {
+			u.names[n] = false
+		}
+	}
+	return u
+}
+
+// mentions records that a file mentions a name, in any case.
+func (u *usage) mentions(name []byte) {
+	u.room = u.room[:0]
+	for _, c := range name {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		u.room = append(u.room, c)
+	}
+	if seen, wanted := u.names[string(u.room)]; wanted && !seen {
+		u.names[string(u.room)] = true
+	}
+}
+
+func (u *usage) uses(eco lockfile.Ecosystem, dep string) bool {
 	for _, c := range importNames(eco, dep) {
 		if u.names[c] {
 			return true
@@ -143,20 +169,83 @@ var npmSearched = map[string]bool{
 	".gyp": true, ".gypi": true,
 }
 
-// dynamicRequire finds require() or import() of a computed name, which no
-// search can resolve: a variable, a template literal with a placeholder,
-// or a string joined with "+".
-var dynamicRequire = regexp.MustCompile(`(?:^|[^\w$.])(?:require|import)\(\s*(?:[A-Za-z_$][\w$.]*\s*[),]|` + "`[^`]*\\$\\{" + `|'[^'\n]*'\s*\+|"[^"\n]*"\s*\+)`)
+// loadsDynamically finds require() or import() of a computed name, which no
+// search can resolve: a variable, a template literal with a placeholder, or a
+// string joined with "+". It is the expression
+//
+//	(?:^|[^\w$.])(?:require|import)\(\s*(?:[A-Za-z_$][\w$.]*\s*[),]|`[^`]*\$\{|'[^'\n]*'\s*\+|"[^"\n]*"\s*\+)
+func loadsDynamically(b []byte) bool {
+	isName := func(c byte) bool { return classes[c]&isWordChar != 0 || c == '$' || c == '.' }
+	return anyCall(b, "require(", isName, computedName) || anyCall(b, "import(", isName, computedName)
+}
 
-// npmUsage collects every module name a package's files mention in a
+// anyCall reports whether the text after some call passes test. The
+// character before the call must not be part of a longer name.
+func anyCall(b []byte, call string, isName func(byte) bool, test func([]byte) bool) bool {
+	for i := 0; ; {
+		j := bytes.Index(b[i:], []byte(call))
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		i = at + len(call)
+		if (at == 0 || !isName(b[at-1])) && test(skipSpace(b[i:])) {
+			return true
+		}
+	}
+}
+
+// computedName reports a first argument of require() that is computed.
+func computedName(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	switch q := b[0]; {
+	case q == '`':
+		end := bytes.IndexByte(b[1:], '`')
+		if end < 0 {
+			end = len(b) - 1
+		}
+		return bytes.Contains(b[1:1+end], []byte("${"))
+	case q == '\'' || q == '"':
+		for i := 1; i < len(b) && b[i] != '\n'; i++ {
+			if b[i] == q {
+				rest := skipSpace(b[i+1:])
+				return len(rest) > 0 && rest[0] == '+'
+			}
+		}
+		return false
+	case classes[q]&isWordChar != 0 && (q < '0' || q > '9') || q == '$':
+		i := 1
+		for i < len(b) && (classes[b[i]]&isWordChar != 0 || b[i] == '$' || b[i] == '.') {
+			i++
+		}
+		rest := skipSpace(b[i:])
+		return len(rest) > 0 && (rest[0] == ')' || rest[0] == ',')
+	}
+	return false
+}
+
+// skipSpace drops what \s* matches.
+func skipSpace(b []byte) []byte {
+	for len(b) > 0 && isSpace(b[0]) {
+		b = b[1:]
+	}
+	return b
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
+
+func isBlank(c byte) bool { return c == ' ' || c == '\t' }
+
+// npm looks for the module names a package's files mention in a
 // quoted string: require('x'), require("x/sub"), import ... from 'x',
 // import('x'), export ... from 'x', require.resolve('x'), and also plugin
 // lists and paths like "node_modules/x". Any mention counts as a use: the
 // rule is about dependencies nothing refers to at all, and a lenient search
 // keeps bin scripts, "exports" targets and configuration-driven loading
 // from looking unused.
-func npmUsage(files []File, expired func() bool) usage {
-	u := usage{names: map[string]bool{}, peers: map[string]bool{}}
+func (u *usage) npm(files []File, expired func() bool) {
 	for _, f := range files {
 		if expired() {
 			break
@@ -175,7 +264,7 @@ func npmUsage(files []File, expired func() bool) usage {
 		}
 		if langOf(f.Path) == langJS || bytes.HasPrefix(f.Data, []byte("#!")) {
 			u.code++
-			if u.dynamic == "" && dynamicRequire.Match(f.Data) {
+			if u.dynamic == "" && loadsDynamically(f.Data) {
 				u.dynamic = f.Path
 			}
 		}
@@ -183,9 +272,8 @@ func npmUsage(files []File, expired func() bool) usage {
 		if isGypFile(f.Path) {
 			data = []byte(gypUnescape(string(data))) // require(\'x\') in a GYP string
 		}
-		quotedStrings(data, func(s string) { u.names[moduleOf(s)] = true })
+		quotedStrings(data, func(s []byte) { u.mentions(moduleIn(s)) })
 	}
-	return u
 }
 
 // manifestNames adds the names package.json mentions outside its
@@ -215,11 +303,15 @@ func (u *usage) manifestNames(data []byte) {
 		}
 		walkStrings(v, func(s string) {
 			for _, w := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>='\"`", r) }) {
-				u.names[moduleOf(w)] = true
+				if name := moduleOf(w); hasKey(u.names, name) {
+					u.names[name] = true
+				}
 			}
 		})
 	}
 }
+
+func hasKey(m map[string]bool, k string) bool { _, ok := m[k]; return ok }
 
 // manifestText are package.json fields that describe the package and
 // never load anything.
@@ -245,34 +337,45 @@ func walkStrings(v any, fn func(string)) {
 	}
 }
 
-// quotedStrings calls fn with every short quoted string without spaces.
-// A string that does not qualify is skipped one byte at a time, so an
-// apostrophe in a comment cannot shift the pairing of the quotes after it.
-func quotedStrings(b []byte, fn func(string)) {
-	for i := 0; i < len(b); i++ {
-		q := b[i]
-		if q != '\'' && q != '"' && q != '`' {
+// quotedStrings calls fn with every short quoted string that looks like a
+// module name or path. A string that does not qualify is skipped only up to
+// the character that disqualifies it, so an apostrophe in a comment cannot
+// shift the pairing of the quotes after it.
+func quotedStrings(b []byte, fn func([]byte)) {
+	for i := 0; i < len(b); {
+		if classes[b[i]]&isQuoteChar == 0 {
+			i++
 			continue
 		}
-		end := bytes.IndexByte(b[i+1:min(len(b), i+216)], q)
-		if end <= 0 {
-			continue
+		j, limit := i+1, min(len(b), i+216)
+		for j < limit && classes[b[j]]&isSpecifierChar != 0 {
+			j++
 		}
-		s := b[i+1 : i+1+end]
-		if isSpecifier(s) {
-			fn(string(s))
-			i += end + 1
+		if j < limit && b[j] == b[i] && j > i+1 {
+			fn(b[i+1 : j])
+			j++
 		}
+		i = j
 	}
 }
 
-func isSpecifier(s []byte) bool {
-	for _, c := range s {
-		if !isAlnum(c) && !strings.ContainsRune("@/._-~:+", rune(c)) {
-			return false
-		}
+// moduleIn is moduleOf for a quoted string, without the lower case.
+func moduleIn(s []byte) []byte {
+	s = bytes.TrimPrefix(bytes.TrimPrefix(s, []byte("npm:")), []byte("~"))
+	if i := bytes.LastIndex(s, []byte("node_modules/")); i >= 0 {
+		s = s[i+len("node_modules/"):]
 	}
-	return true
+	end := bytes.IndexByte(s, '/')
+	if end < 0 {
+		return s
+	}
+	if s[0] == '@' {
+		if next := bytes.IndexByte(s[end+1:], '/'); next >= 0 {
+			return s[:end+1+next]
+		}
+		return s
+	}
+	return s[:end]
 }
 
 // moduleOf turns a module specifier into its package name:
@@ -290,30 +393,18 @@ func moduleOf(s string) string {
 	return strings.ToLower(parts[0])
 }
 
-var (
-	pyImport     = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+([\w., \t]+)`)
-	pyFromImport = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+([\w.]+)[ \t]+import\b`)
-	pyLoadName   = regexp.MustCompile(`\b(?:import_module|__import__)\(\s*['"]([\w.]+)['"]`)
-	pyLoadDyn    = regexp.MustCompile(`\b(?:import_module|__import__)\(\s*[A-Za-z_][\w.]*\s*[,)]`)
-)
-
-// pyUsage collects the modules a Python package imports, with every
-// parent module ("a.b.c" adds "a" and "a.b").
-func pyUsage(files []File, expired func() bool) usage {
-	u := usage{names: map[string]bool{}}
-	add := func(mod string) {
-		mod = strings.ToLower(strings.TrimSpace(mod))
-		if mod == "" || strings.HasPrefix(mod, ".") {
-			return
-		}
-		mod = mod[:min(len(mod), 500)] // no real module path is longer, and each parent is a copy
-		for i := range mod {
-			if mod[i] == '.' {
-				u.names[mod[:i]] = true
-			}
-		}
-		u.names[mod] = true
-	}
+// py looks for the modules a Python package imports, with every parent
+// module ("a.b.c" mentions "a" and "a.b"). It reads what these expressions
+// match:
+//
+//	(?m)^[ \t]*import[ \t]+([\w., \t]+)
+//	(?m)^[ \t]*from[ \t]+([\w.]+)[ \t]+import\b
+//	\b(?:import_module|__import__)\(\s*['"]([\w.]+)['"]
+//
+// and, for modules with a computed name,
+//
+//	\b(?:import_module|__import__)\(\s*[A-Za-z_][\w.]*\s*[,)]
+func (u *usage) py(files []File, expired func() bool) {
 	for _, f := range files {
 		if expired() {
 			break
@@ -322,34 +413,119 @@ func pyUsage(files []File, expired func() bool) usage {
 			continue
 		}
 		u.code++
-		for _, m := range pyImport.FindAllSubmatch(f.Data, -1) {
-			for _, part := range strings.Split(string(m[1]), ",") {
-				if f := strings.Fields(part); len(f) > 0 {
-					add(f[0]) // "import a as b": the module is the first word
+		for rest := f.Data; len(rest) > 0; {
+			line := rest
+			if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+				line, rest = rest[:i], rest[i+1:]
+			} else {
+				rest = nil
+			}
+			for len(line) > 0 && isBlank(line[0]) {
+				line = line[1:]
+			}
+			if len(line) < 5 || line[0] != 'i' && line[0] != 'f' {
+				continue
+			}
+			if names, ok := cutWord(line, "import"); ok {
+				u.pyImport(names)
+			} else if names, ok := cutWord(line, "from"); ok {
+				mod := names[:pyNameLen(names)]
+				after, ok := cutBlank(names[len(mod):])
+				if ok && len(mod) > 0 && bytes.HasPrefix(after, []byte("import")) && (len(after) == 6 || classes[after[6]]&isWordChar == 0) {
+					u.pyModule(mod)
 				}
 			}
 		}
-		for _, re := range []*regexp.Regexp{pyFromImport, pyLoadName} {
-			for _, m := range re.FindAllSubmatch(f.Data, -1) {
-				add(string(m[1]))
-			}
+		isName := func(c byte) bool { return classes[c]&isWordChar != 0 }
+		dynamic := false
+		for _, call := range []string{"import_module(", "__import__("} {
+			anyCall(f.Data, call, isName, func(arg []byte) bool {
+				if len(arg) == 0 {
+					return false
+				}
+				if arg[0] == '\'' || arg[0] == '"' {
+					n := pyNameLen(arg[1:])
+					if n > 0 && 1+n < len(arg) && (arg[1+n] == '\'' || arg[1+n] == '"') {
+						u.pyModule(arg[1 : 1+n])
+					}
+				} else if n := pyNameLen(arg); n > 0 && arg[0] != '.' && (arg[0] < '0' || arg[0] > '9') {
+					end := skipSpace(arg[n:])
+					dynamic = dynamic || len(end) > 0 && (end[0] == ',' || end[0] == ')')
+				}
+				return false
+			})
 		}
-		if u.dynamic == "" && pyLoadDyn.Match(f.Data) {
+		if dynamic && u.dynamic == "" {
 			u.dynamic = f.Path
 		}
 	}
-	return u
 }
 
-var (
-	rustPath = regexp.MustCompile(`\b([A-Za-z_]\w*)\s*::`)
-	rustUse  = regexp.MustCompile(`\b(?:use|extern\s+crate)\s+([A-Za-z_]\w*)`)
-)
+// cutWord returns what follows a word and the blanks after it.
+func cutWord(line []byte, word string) ([]byte, bool) {
+	if !bytes.HasPrefix(line, []byte(word)) {
+		return nil, false
+	}
+	return cutBlank(line[len(word):])
+}
 
-// rustUsage collects the crate names Rust code refers to, as a path
-// ("name::item") or in "use name" and "extern crate name".
-func rustUsage(files []File, expired func() bool) usage {
-	u := usage{names: map[string]bool{}}
+func cutBlank(b []byte) ([]byte, bool) {
+	n := 0
+	for n < len(b) && isBlank(b[n]) {
+		n++
+	}
+	return b[n:], n > 0
+}
+
+// pyNameLen is how much of b is a module name: [\w.]*.
+func pyNameLen(b []byte) int {
+	n := 0
+	for n < len(b) && (classes[b[n]]&isWordChar != 0 || b[n] == '.') {
+		n++
+	}
+	return n
+}
+
+// pyImport reads the modules of "import a, b.c as d": the first word
+// between commas.
+func (u *usage) pyImport(names []byte) {
+	for {
+		names, _ = cutBlank(names)
+		mod := names[:pyNameLen(names)]
+		u.pyModule(mod)
+		names = names[len(mod):]
+		for len(names) > 0 && (classes[names[0]]&isWordChar != 0 || names[0] == '.' || isBlank(names[0])) {
+			names = names[1:]
+		}
+		if len(names) == 0 || names[0] != ',' {
+			return
+		}
+		names = names[1:]
+	}
+}
+
+// pyModule records a module and its parents.
+func (u *usage) pyModule(mod []byte) {
+	if len(mod) == 0 || mod[0] == '.' {
+		return
+	}
+	mod = mod[:min(len(mod), 500)] // no real module path is longer, and each parent is a copy
+	for i, c := range mod {
+		if c == '.' {
+			u.mentions(mod[:i])
+		}
+	}
+	u.mentions(mod)
+}
+
+// rust looks for the crate names Rust code refers to, as a path
+// ("name::item") or in "use name" and "extern crate name": what
+//
+//	\b([A-Za-z_]\w*)\s*::
+//	\b(?:use|extern\s+crate)\s+([A-Za-z_]\w*)
+//
+// match.
+func (u *usage) rust(files []File, expired func() bool) {
 	for _, f := range files {
 		if expired() {
 			break
@@ -358,13 +534,74 @@ func rustUsage(files []File, expired func() bool) usage {
 			continue
 		}
 		u.code++
-		for _, re := range []*regexp.Regexp{rustPath, rustUse} {
-			for _, m := range re.FindAllSubmatch(f.Data, -1) {
-				u.names[strings.ToLower(string(m[1]))] = true
+		b := f.Data
+		for i := 0; ; {
+			j := bytes.Index(b[i:], []byte("::"))
+			if j < 0 {
+				break
+			}
+			end := i + j
+			i = end + 2
+			for end > 0 && isSpace(b[end-1]) {
+				end--
+			}
+			start := end
+			for start > 0 && classes[b[start-1]]&isWordChar != 0 {
+				start--
+			}
+			if start < end && (b[start] < '0' || b[start] > '9') {
+				u.mentions(b[start:end])
 			}
 		}
+		rustUses(b, u.mentions)
 	}
-	return u
+}
+
+// rustUses calls fn with every name after "use" or "extern crate".
+func rustUses(b []byte, fn func([]byte)) {
+	i, use, extern := 0, -1, -1 // the next place of each word from i on
+	for {
+		use, extern = nextWord(b, "use", use, i), nextWord(b, "extern", extern, i)
+		if i = min(use, extern); i == len(b) {
+			return
+		}
+		rest := b[i+3:]
+		if i == extern {
+			after := skipSpace(b[i+6:])
+			if len(after) == len(b)-i-6 || !bytes.HasPrefix(after, []byte("crate")) {
+				i++
+				continue
+			}
+			rest = after[5:]
+		}
+		after := skipSpace(rest)
+		n := 0
+		for n < len(after) && classes[after[n]]&isWordChar != 0 {
+			n++
+		}
+		if len(after) < len(rest) && n > 0 && (after[0] < '0' || after[0] > '9') {
+			fn(after[:n])
+			i = len(b) - len(after) + n
+			continue
+		}
+		i++
+	}
+}
+
+// nextWord returns the first place from offset i on where word starts and
+// no other word characters come before it, or the end of b. at is the last
+// result, which still holds when it is not before i.
+func nextWord(b []byte, word string, at, i int) int {
+	for at < i {
+		j := bytes.Index(b[i:], []byte(word))
+		if j < 0 {
+			return len(b)
+		}
+		if at = i + j; at > 0 && classes[b[at-1]]&isWordChar != 0 {
+			i = at + 1 // inside a longer word: at is before i again
+		}
+	}
+	return at
 }
 
 // codeDigest records a digest of every code file, with the package's own
@@ -385,11 +622,17 @@ func (s *scanner) codeDigest(files []File, version string) {
 	h := sha256.New()
 	for _, f := range code {
 		data := f.Data
-		if len(version) >= 3 {
-			data = bytes.ReplaceAll(data, []byte(version), []byte("\x00version\x00"))
-		}
 		h.Write([]byte(f.Path))
 		h.Write([]byte{0})
+		for len(version) >= 3 {
+			i := bytes.Index(data, []byte(version))
+			if i < 0 {
+				break
+			}
+			h.Write(data[:i])
+			h.Write([]byte("\x00version\x00"))
+			data = data[i+len(version):]
+		}
 		h.Write(data)
 		h.Write([]byte{0})
 	}

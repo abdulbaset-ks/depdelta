@@ -7,13 +7,14 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
-	"compress/gzip"
 	"errors"
 	"fmt"
 	"io"
 	"path"
 	"strings"
+	"sync"
 
+	"github.com/abdulbaset-ks/depdelta/internal/inspect/inflate"
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 )
 
@@ -55,6 +56,50 @@ type Contents struct {
 	// Missed says what could not be read, in plain words. When it is not
 	// empty, a clean scan of Files does not mean a clean package.
 	Missed []string
+
+	buffers []*[]byte
+}
+
+// Release lets the memory of the files be used for other archives. Neither
+// Files nor their data may be used after it. Findings stay valid.
+func (c *Contents) Release() {
+	c.Files = nil
+	for _, b := range c.buffers {
+		putBuffer(b)
+	}
+	c.buffers = nil
+}
+
+// Files are kept in buffers of 256 KB to 16 MB, which are used again.
+// Small files share one.
+const (
+	smallBuffer = 256 << 10
+	sharedMax   = smallBuffer // larger files get a buffer of their own
+)
+
+var bufferPools [7]sync.Pool
+
+// getBuffer returns a buffer of at least n bytes.
+func getBuffer(n int) *[]byte {
+	for i := range bufferPools {
+		if size := smallBuffer << i; n <= size {
+			if b, ok := bufferPools[i].Get().(*[]byte); ok {
+				return b
+			}
+			b := make([]byte, size)
+			return &b
+		}
+	}
+	b := make([]byte, n)
+	return &b
+}
+
+func putBuffer(b *[]byte) {
+	for i := range bufferPools {
+		if len(*b) == smallBuffer<<i {
+			bufferPools[i].Put(b)
+		}
+	}
 }
 
 // class is how much the scanner needs of a file.
@@ -95,6 +140,49 @@ type collector struct {
 	out                *Contents
 	lim                Limits
 	code, other, files int64
+	head               [sniffLen]byte
+	free               []byte // rest of the buffer small files share
+}
+
+// read returns the next n bytes of a file, which start with head. Its memory
+// only grows as data arrives: the size of a file is a claim.
+func (c *collector) read(head []byte, r io.Reader, n int) ([]byte, error) {
+	if n <= sharedMax {
+		if n > len(c.free) {
+			// The first is small, as most packages are. The next are larger, so
+			// that little is lost at their ends.
+			size := smallBuffer
+			if c.free != nil {
+				size = 4 * smallBuffer
+			}
+			b := getBuffer(size)
+			c.out.buffers = append(c.out.buffers, b)
+			c.free = *b
+		}
+		data := c.free[:n:n]
+		c.free = c.free[n:]
+		_, err := io.ReadFull(r, data[copy(data, head):])
+		return data, err
+	}
+	b := getBuffer(min(n, smallBuffer))
+	have := copy(*b, head)
+	for {
+		m, err := io.ReadFull(r, (*b)[have:min(n, len(*b))])
+		have += m
+		if err != nil {
+			putBuffer(b)
+			return nil, err
+		}
+		if have == n {
+			break
+		}
+		larger := getBuffer(min(n, 2*len(*b)))
+		copy(*larger, (*b)[:have])
+		putBuffer(b)
+		b = larger
+	}
+	c.out.buffers = append(c.out.buffers, b)
+	return (*b)[:n:n], nil
 }
 
 // errStop ends reading once a limit is hit; the reason is in Missed.
@@ -112,7 +200,7 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 		return errStop
 	}
 	f := File{Path: name, Size: size}
-	head := make([]byte, min(size, sniffLen))
+	head := c.head[:min(size, sniffLen)]
 	n, err := io.ReadFull(r, head)
 	if err != nil {
 		return err
@@ -126,7 +214,7 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 	switch kind {
 	case classOther:
 		if isExecutable(head) && isBinary(head) {
-			f.Data = head
+			f.Data = bytes.Clone(head)
 		}
 		c.out.Files = append(c.out.Files, f)
 		return nil
@@ -138,13 +226,12 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 	// A file that does not fit is kept without its data. The scanner
 	// reports it if it is one it would have scanned.
 	if keep := min(size, limit); *total+keep <= max {
-		buf := bytes.NewBuffer(make([]byte, 0, min(keep, 1<<20)))
-		buf.Write(head[:min(int64(n), keep)])
-		if _, err := io.CopyN(buf, r, keep-int64(buf.Len())); err != nil {
+		data, err := c.read(head[:min(int64(n), keep)], r, int(keep))
+		if err != nil {
 			return err
 		}
 		*total += keep
-		f.Data = buf.Bytes()
+		f.Data = data
 	}
 	c.out.Files = append(c.out.Files, f)
 	return nil
@@ -170,6 +257,70 @@ func (c *cappedReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// unpacked is a cappedReader for gzip data that can skip forward without
+// copying what it skips. archive/tar does so by seeking, and reports an error
+// that ends a skip early at the read that follows.
+type unpacked struct {
+	gz        *inflate.Gzip
+	pos, left int64
+}
+
+func (u *unpacked) Read(b []byte) (int, error) {
+	if u.left <= 0 {
+		return 0, errUnpacked
+	}
+	n, err := u.gz.Read(b[:min(int64(len(b)), u.left)])
+	u.pos += int64(n)
+	u.left -= int64(n)
+	return n, err
+}
+
+func (u *unpacked) Seek(offset int64, whence int) (int64, error) {
+	if whence != io.SeekCurrent || offset < 0 {
+		return 0, errors.ErrUnsupported
+	}
+	n := u.gz.Discard(min(offset, u.left))
+	u.pos += n
+	u.left -= n
+	return u.pos, nil
+}
+
+// noData is an empty input.
+type noData struct{}
+
+func (noData) Read([]byte) (int, error) { return 0, io.EOF }
+
+// Decompressors are used again: each has buffers of about 200 KB.
+var (
+	gzips    = sync.Pool{New: func() any { g, _ := inflate.NewGzip(noData{}); return g }}
+	deflates = sync.Pool{New: func() any { return inflate.NewReader(noData{}) }}
+)
+
+// pooledInflater returns its decompressor to the pool when closed.
+type pooledInflater struct{ *inflate.Reader }
+
+func newInflater(r io.Reader) io.ReadCloser {
+	z := deflates.Get().(*inflate.Reader)
+	z.Reset(r)
+	return &pooledInflater{z}
+}
+
+func (p *pooledInflater) Read(b []byte) (int, error) {
+	if p.Reader == nil {
+		return 0, errors.New("read after close")
+	}
+	return p.Reader.Read(b)
+}
+
+func (p *pooledInflater) Close() error {
+	if p.Reader != nil {
+		p.Reset(noData{})
+		deflates.Put(p.Reader)
+		p.Reader = nil
+	}
+	return nil
+}
+
 // ReadTar reads a .tgz, .tar.gz or .crate archive as it arrives, without
 // holding it in memory. What cannot be read is listed in Contents.Missed.
 func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
@@ -180,12 +331,15 @@ func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
 }
 
 func (c *collector) tar(r io.Reader) error {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
+	gz := gzips.Get().(*inflate.Gzip)
+	defer func() {
+		_ = gz.Reset(noData{}) // the pool must not hold on to r
+		gzips.Put(gz)
+	}()
+	if err := gz.Reset(r); err != nil {
 		return fmt.Errorf("not a gzip archive: %w", err)
 	}
-	defer gz.Close()
-	tr := tar.NewReader(&cappedReader{gz, c.lim.MaxRead})
+	tr := tar.NewReader(&unpacked{gz: gz, left: c.lim.MaxRead})
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -219,6 +373,7 @@ func (c *collector) zip(r io.ReaderAt, size int64) error {
 	if err != nil {
 		return fmt.Errorf("not a zip archive: %w", err)
 	}
+	zr.RegisterDecompressor(zip.Deflate, newInflater)
 	unread, first := 0, ""
 	left := c.lim.MaxRead
 	for _, f := range zr.File {

@@ -11,6 +11,7 @@ package inspect
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
@@ -121,6 +122,14 @@ func inspectSample(label string, c *Contents) ([]Finding, []string) {
 	findings, missed := Inspect(context.Background(), c)
 	if d := time.Since(start); listAll && d > time.Second {
 		fmt.Printf("SLOW\t%s\t%.1fs\n", label, d.Seconds())
+	}
+	if listAll { // the findings too, as a digest; some follow Go's random map order
+		var lines []string
+		for _, f := range findings {
+			lines = append(lines, fmt.Sprintf("%+v", f))
+		}
+		sort.Strings(lines)
+		fmt.Printf("FINDINGS\t%s\t%d\t%x\n", label, len(lines), sha256.Sum256([]byte(strings.Join(lines, "\n"))))
 	}
 	return findings, missed
 }

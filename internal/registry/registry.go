@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/url"
 	"strings"
@@ -141,8 +142,17 @@ func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Arc
 // download streams an archive through its digest to the functions in read.
 func (c *Client) download(ctx context.Context, a Archive, read []func(Archive, io.Reader)) error {
 	return c.HTTP.Stream(ctx, a.url, MaxArchive, func(body io.Reader) error {
-		h256, h512 := sha256.New(), sha512.New()
-		body = io.TeeReader(body, io.MultiWriter(h256, h512))
+		// Only the digests there is something to compare with are worth
+		// computing: hashing is a large part of the work on a big archive.
+		var h256, h512 hash.Hash
+		if a.sha256 != "" {
+			h256 = sha256.New()
+			body = io.TeeReader(body, h256)
+		}
+		if a.sha512 != "" {
+			h512 = sha512.New()
+			body = io.TeeReader(body, h512)
+		}
 		for _, fn := range read {
 			fn(a, body)
 		}
@@ -150,8 +160,8 @@ func (c *Client) download(ctx context.Context, a Archive, read []func(Archive, i
 		if _, err := io.Copy(io.Discard, body); err != nil {
 			return err
 		}
-		if a.sha256 != "" && hex.EncodeToString(h256.Sum(nil)) != a.sha256 ||
-			a.sha512 != "" && base64.StdEncoding.EncodeToString(h512.Sum(nil)) != a.sha512 {
+		if h256 != nil && hex.EncodeToString(h256.Sum(nil)) != a.sha256 ||
+			h512 != nil && base64.StdEncoding.EncodeToString(h512.Sum(nil)) != a.sha512 {
 			return ErrDigest
 		}
 		return nil
