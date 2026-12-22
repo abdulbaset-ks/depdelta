@@ -397,7 +397,12 @@ func (c *collector) finish(err error) {
 	}
 }
 
-func megabytes(n int64) string { return fmt.Sprintf("%d MB", n>>20) }
+func megabytes(n int64) string {
+	if n < 1<<20 {
+		return fmt.Sprintf("%d KB", (n+1023)>>10)
+	}
+	return fmt.Sprintf("%d MB", n>>20)
+}
 
 // clean makes a path relative, without "..", with forward slashes.
 func clean(p string) string {
