@@ -13,6 +13,7 @@ type Gzip struct {
 	sum  uint32 // CRC-32 and size of the member so far
 	size uint32
 	err  error
+	zero bool // the bytes where the header of the last member failed are zero
 }
 
 // NewGzip returns a reader for the gzip data in r. It fails when r does not
@@ -71,12 +72,28 @@ func (g *Gzip) next(max int) (b []byte, err error) {
 	return b, nil
 }
 
+// OnlyZerosLeft reports, after an error, that it is due to zeros where another
+// member could start, and that nothing but zeros follows: padding, which most
+// programs ignore. It reads them.
+func (g *Gzip) OnlyZerosLeft() bool {
+	for g.zero {
+		c, err := g.z.in.ReadByte()
+		if err != nil {
+			return err == io.EOF
+		}
+		g.zero = c == 0
+	}
+	return false
+}
+
 // header reads the header of the next member. The error is io.EOF when
 // there is none.
 func (g *Gzip) header() error {
 	in := g.z.in
 	var buf [512]byte
-	if _, err := io.ReadFull(in, buf[:10]); err != nil {
+	_, err := io.ReadFull(in, buf[:10])
+	g.zero = [10]byte(buf[:10]) == [10]byte{}
+	if err != nil {
 		return err
 	}
 	if buf[0] != 0x1f || buf[1] != 0x8b || buf[2] != 8 {

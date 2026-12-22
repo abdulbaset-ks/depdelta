@@ -4,12 +4,12 @@
 package inspect
 
 import (
-	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"strings"
 	"sync"
@@ -40,13 +40,14 @@ type Limits struct {
 	MaxTotal     int64 // bytes of other files, tests and documentation kept in total
 	MaxFiles     int   // files in the archive
 	MaxRead      int64 // bytes unpacked in total, kept or not
+	MaxNames     int64 // bytes of file names in total
 }
 
 // DefaultLimits are generous for real packages: among about 1,800 popular
 // and random npm and PyPI releases, the largest code file is 12 MB and the
-// most code in one package 86 MB.
+// most code in one package 86 MB. The names in one take up to 4 MB.
 var DefaultLimits = Limits{MaxCode: 16 << 20, MaxFile: 2 << 20, MaxTotalCode: 128 << 20, MaxTotal: 64 << 20,
-	MaxFiles: 100_000, MaxRead: 2 << 30}
+	MaxFiles: 100_000, MaxRead: 2 << 30, MaxNames: 32 << 20}
 
 // Contents is what was read of an archive.
 type Contents struct {
@@ -140,8 +141,10 @@ type collector struct {
 	out                *Contents
 	lim                Limits
 	code, other, files int64
+	names, linked      int64
 	head               [sniffLen]byte
-	free               []byte // rest of the buffer small files share
+	free               []byte          // rest of the buffer small files share
+	oddities           map[string]bool // reported, by kind
 }
 
 // read returns the next n bytes of a file, which start with head. Its memory
@@ -192,11 +195,27 @@ func (c *collector) miss(format string, args ...any) {
 	c.out.Missed = append(c.out.Missed, fmt.Sprintf(format, args...))
 }
 
-// add reads one file. p is its path from the package root as far as it is
-// known, which decides how much is kept.
-func (c *collector) add(name, p string, size int64, r io.Reader) error {
+// maxName is the longest file name. Operating systems do not take longer
+// ones, but an archive can hold names of a megabyte that take no space in it.
+const maxName = 4096
+
+func (c *collector) tooMany() error {
+	c.miss("the archive holds more than %d files", c.lim.MaxFiles)
+	return errStop
+}
+
+// add reads one file. Its path from the package root, as far as it is
+// known, decides how much is kept.
+func (c *collector) add(name string, size int64, r io.Reader) error {
 	if c.files++; c.files > int64(c.lim.MaxFiles) {
-		c.miss("the archive holds more than %d files", c.lim.MaxFiles)
+		return c.tooMany()
+	}
+	if len(name) > maxName {
+		c.odd("a very long file name", name)
+		return nil
+	}
+	if c.names += int64(len(name)); c.lim.MaxNames > 0 && c.names > c.lim.MaxNames {
+		c.miss("the file names in the archive take more than %s", megabytes(c.lim.MaxNames))
 		return errStop
 	}
 	f := File{Path: name, Size: size}
@@ -206,16 +225,20 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 		return err
 	}
 	head = head[:n]
-	kind := classify(p)
+	kind := classify(c.afterRoot(name))
 	if kind == classOther && bytes.HasPrefix(head, []byte("#!")) {
 		kind = classNames
+	}
+	// The start of an executable is kept when nothing else is.
+	program := func() {
+		if isExecutable(head) && isBinary(head) {
+			f.Data = bytes.Clone(head)
+		}
 	}
 	limit, total, max := c.lim.MaxFile, &c.other, c.lim.MaxTotal
 	switch kind {
 	case classOther:
-		if isExecutable(head) && isBinary(head) {
-			f.Data = bytes.Clone(head)
-		}
+		program()
 		c.out.Files = append(c.out.Files, f)
 		return nil
 	case classCode:
@@ -232,6 +255,8 @@ func (c *collector) add(name, p string, size int64, r io.Reader) error {
 		}
 		*total += keep
 		f.Data = data
+	} else {
+		program()
 	}
 	c.out.Files = append(c.out.Files, f)
 	return nil
@@ -255,34 +280,6 @@ func (c *cappedReader) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b[:min(int64(len(b)), c.n)])
 	c.n -= int64(n)
 	return n, err
-}
-
-// unpacked is a cappedReader for gzip data that can skip forward without
-// copying what it skips. archive/tar does so by seeking, and reports an error
-// that ends a skip early at the read that follows.
-type unpacked struct {
-	gz        *inflate.Gzip
-	pos, left int64
-}
-
-func (u *unpacked) Read(b []byte) (int, error) {
-	if u.left <= 0 {
-		return 0, errUnpacked
-	}
-	n, err := u.gz.Read(b[:min(int64(len(b)), u.left)])
-	u.pos += int64(n)
-	u.left -= int64(n)
-	return n, err
-}
-
-func (u *unpacked) Seek(offset int64, whence int) (int64, error) {
-	if whence != io.SeekCurrent || offset < 0 {
-		return 0, errors.ErrUnsupported
-	}
-	n := u.gz.Discard(min(offset, u.left))
-	u.pos += n
-	u.left -= n
-	return u.pos, nil
 }
 
 // noData is an empty input.
@@ -330,36 +327,6 @@ func ReadTar(r io.Reader, eco lockfile.Ecosystem, lim Limits) *Contents {
 	return c.out
 }
 
-func (c *collector) tar(r io.Reader) error {
-	gz := gzips.Get().(*inflate.Gzip)
-	defer func() {
-		_ = gz.Reset(noData{}) // the pool must not hold on to r
-		gzips.Put(gz)
-	}()
-	if err := gz.Reset(r); err != nil {
-		return fmt.Errorf("not a gzip archive: %w", err)
-	}
-	tr := tar.NewReader(&unpacked{gz: gz, left: c.lim.MaxRead})
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("reading tar: %w", err)
-		}
-		switch h.Typeflag {
-		case tar.TypeDir, tar.TypeLink, tar.TypeSymlink, tar.TypeChar, tar.TypeBlock, tar.TypeFifo, tar.TypeXGlobalHeader:
-			continue
-		}
-		// Every other type is a file to npm ('7', contiguous) or to pip,
-		// whose tar reader unpacks unknown types as regular files.
-		if err := c.add(h.Name, afterRoot(h.Name), h.Size, tr); err != nil {
-			return err
-		}
-	}
-}
-
 // ReadZip reads a .zip or .whl archive.
 func ReadZip(r io.ReaderAt, size int64, eco lockfile.Ecosystem, lim Limits) *Contents {
 	c := &collector{out: &Contents{Ecosystem: eco}, lim: lim}
@@ -369,6 +336,9 @@ func ReadZip(r io.ReaderAt, size int64, eco lockfile.Ecosystem, lim Limits) *Con
 }
 
 func (c *collector) zip(r io.ReaderAt, size int64) error {
+	if err := c.zipEnd(r, size); err != nil {
+		return err
+	}
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return fmt.Errorf("not a zip archive: %w", err)
@@ -377,6 +347,7 @@ func (c *collector) zip(r io.ReaderAt, size int64) error {
 	unread, first := 0, ""
 	left := c.lim.MaxRead
 	for _, f := range zr.File {
+		c.zipName(f)
 		// Like pip, tell a folder by its name alone: file modes in a zip are
 		// only a hint, and a script marked as a link or folder is still
 		// unpacked as a file.
@@ -384,11 +355,15 @@ func (c *collector) zip(r io.ReaderAt, size int64) error {
 			continue
 		}
 		rc, err := f.Open()
+		if err == nil && f.UncompressedSize64 > math.MaxInt64 {
+			err = zip.ErrFormat
+			rc.Close()
+		}
 		if err == nil {
 			// The size in the zip directory may be wrong; the reader checks it
 			// at the end of the file.
 			lr := &cappedReader{rc, left}
-			err = c.add(f.Name, afterRoot(f.Name), int64(f.UncompressedSize64), lr)
+			err = c.add(f.Name, int64(f.UncompressedSize64), lr)
 			left = lr.n
 			rc.Close()
 		}
@@ -432,7 +407,10 @@ func clean(p string) string {
 // afterRoot guesses a file's path from the package root before the whole
 // archive is known: below the first folder, or as it is when a manifest or
 // a file at the top. Only the root manifests depend on it.
-func afterRoot(name string) string {
+func (c *collector) afterRoot(name string) string {
+	if c.out.Ecosystem == lockfile.Npm {
+		return npmPath(name)
+	}
 	p := clean(name)
 	if _, rest, ok := strings.Cut(p, "/"); ok {
 		return rest
@@ -440,23 +418,30 @@ func afterRoot(name string) string {
 	return p
 }
 
+// npmPath is where npm unpacks a file: it drops everything up to the first
+// slash, whatever that is, so an extra top-level folder cannot move
+// package.json out of sight, and "./x/y.js" ends up in x.
+func npmPath(name string) string {
+	if _, rest, ok := strings.Cut(name, "/"); ok && clean(rest) != "" {
+		return clean(rest)
+	}
+	return clean(name)
+}
+
 // stripRoot cleans paths and removes the folder that holds the package.
-// npm drops the first folder of every path, whatever its name, so an extra
-// top-level folder cannot move package.json out of sight. Other archives
-// have one folder shared by every file ("name-1.0/" in sdists).
+// Archives other than npm's have one folder shared by every file
+// ("name-1.0/" in sdists).
 func stripRoot(c *Contents) {
 	files := c.Files
 	root := ""
 	for i := range files {
-		p := clean(files[i].Path)
-		files[i].Path = p
-		top, rest, nested := strings.Cut(p, "/")
 		if c.Ecosystem == lockfile.Npm {
-			if nested {
-				files[i].Path = rest
-			}
+			files[i].Path = npmPath(files[i].Path)
 			continue
 		}
+		p := clean(files[i].Path)
+		files[i].Path = p
+		top, _, nested := strings.Cut(p, "/")
 		switch {
 		case !nested:
 			root = "\x00" // a file at the top: nothing to strip
