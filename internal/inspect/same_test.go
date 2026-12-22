@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,7 +156,12 @@ func randomText(rng *rand.Rand, parts int) []byte {
 
 func TestSameAsReference(t *testing.T) {
 	seed := func(n int64) *rand.Rand { return rand.New(rand.NewSource(n)) }
-	for i := range int64(400) {
+	// Longer runs: DEPDELTA_SAME_ROUNDS, or the fuzz test below.
+	rounds := int64(60)
+	if n, err := strconv.ParseInt(os.Getenv("DEPDELTA_SAME_ROUNDS"), 10, 64); err == nil {
+		rounds = n
+	}
+	for i := range rounds {
 		text := randomText(seed(i), 1+int(i%150))
 		sameSearches(t, text)
 		sameUsage(t, text)
@@ -167,7 +173,7 @@ func TestSameAsReference(t *testing.T) {
 	}
 	// Text over several regions, with matches across their ends and more
 	// places than are tried.
-	for i := range int64(6) {
+	for i := range max(2, rounds/50) {
 		rng := seed(i)
 		var text []byte
 		for len(text) < 2*RegionSize+5000 {

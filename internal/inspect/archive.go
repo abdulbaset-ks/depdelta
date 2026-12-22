@@ -74,7 +74,7 @@ func (c *Contents) Release() {
 // Small files share one.
 const (
 	smallBuffer = 256 << 10
-	sharedMax   = smallBuffer / 4 // larger files get a buffer of their own
+	sharedMax   = smallBuffer // larger files get a buffer of their own
 )
 
 var bufferPools [7]sync.Pool
@@ -149,7 +149,13 @@ type collector struct {
 func (c *collector) read(head []byte, r io.Reader, n int) ([]byte, error) {
 	if n <= sharedMax {
 		if n > len(c.free) {
-			b := getBuffer(smallBuffer)
+			// The first is small, as most packages are. The next are larger, so
+			// that little is lost at their ends.
+			size := smallBuffer
+			if c.free != nil {
+				size = 4 * smallBuffer
+			}
+			b := getBuffer(size)
 			c.out.buffers = append(c.out.buffers, b)
 			c.free = *b
 		}
