@@ -2,6 +2,8 @@
 package diff
 
 import (
+	"maps"
+	"slices"
 	"sort"
 
 	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
@@ -72,6 +74,7 @@ func Compute(before, after *lockfile.Lockfile) []Change {
 			} else {
 				c.New = append(c.New, p)
 				c.Sources = src.added(c.Sources, p)
+				c.Sources = src.repository(c.Sources, slices.Collect(maps.Values(s.before)), p)
 			}
 		}
 		for v, p := range s.before {

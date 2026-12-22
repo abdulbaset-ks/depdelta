@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/abdulbaset-ks/depdelta/internal/analyze"
@@ -35,7 +36,7 @@ func sourceChangedNote(c analyze.Change) string {
 	var parts []string
 	for _, s := range c.SourceChanges {
 		if s.Moved() {
-			parts = append(parts, movedNote(s))
+			parts = append(parts, movedNote(s, slices.Contains(c.From, s.Version)))
 		}
 	}
 	if len(parts) == 0 {
@@ -44,14 +45,22 @@ func sourceChangedNote(c analyze.Change) string {
 	return strings.Join(parts, "; ")
 }
 
-func movedNote(s diff.SourceChange) string {
-	out := "same version " + shortLine(inspect.Sanitize(s.Version), 80)
+// movedNote describes a source change. A new version can only have moved to
+// another repository.
+func movedNote(s diff.SourceChange, sameVersion bool) string {
+	out := shortLine(inspect.Sanitize(s.Version), 80)
+	if sameVersion {
+		out = "same version " + out
+	}
 	if len(s.From) > 0 {
 		from := make([]string, len(s.From))
 		for i, f := range s.From {
 			from[i] = sourceText(f)
 		}
-		out += ", now from " + sourceText(s.To) + " instead of " + strings.Join(from, " and ")
+		if sameVersion {
+			out += ","
+		}
+		out += " now from " + sourceText(s.To) + " instead of " + strings.Join(from, " and ")
 	}
 	if s.DigestChanged {
 		out += ", with a different digest: its content is not what was locked before"

@@ -296,6 +296,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 		ignores, expired := cfg.ignores.ActiveIgnores(env.Now())
 		res.Notes = append(res.Notes, expired...)
 		res.ApplyIgnores(ignores)
+		res.ApplySourcePolicy(cfg.sources) // for what another package now reports
 	}
 	violations := res.Violations(policy)
 

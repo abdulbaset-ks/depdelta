@@ -74,7 +74,13 @@ func TestSourceChanges(t *testing.T) {
 			changes := Compute(c.before, c.after)
 			var got []SourceChange
 			for _, ch := range changes {
-				got = append(got, ch.Sources...)
+				for _, s := range ch.Sources {
+					if len(s.OtherChanges) != s.Others {
+						t.Errorf("%d other changes, want %d", len(s.OtherChanges), s.Others)
+					}
+					s.OtherChanges = nil
+					got = append(got, s)
+				}
 			}
 			if len(changes) != c.changes || !reflect.DeepEqual(got, c.want) {
 				t.Errorf("%d changes with %+v\nwant %d with %+v", len(changes), got, c.changes, c.want)
@@ -123,5 +129,32 @@ func TestSourceChangeRequirements(t *testing.T) {
 	}
 	if changes := Compute(req(other, "1", "1"), req(other, "2", "2")); len(changes) != 2 || changes[0].Sources != nil || changes[1].Sources != nil {
 		t.Errorf("index used before: %+v", changes)
+	}
+}
+
+func TestRepositoryChanges(t *testing.T) {
+	file := func(version string, repos ...string) *lockfile.Lockfile {
+		return &lockfile.Lockfile{Format: lockfile.FormatComposer, Ecosystem: lockfile.Packagist, Packages: []lockfile.Package{{Name: "a/a", Version: version, Repositories: repos}}}
+	}
+	const ours, fork = "https://github.com/a/a", "https://github.com/b/a"
+	for name, c := range map[string]struct {
+		before, after *lockfile.Lockfile
+		want          []SourceChange
+	}{
+		"same":                {file("1", ours), file("2", ours), nil},
+		"moved":               {file("1", ours), file("1", fork), []SourceChange{{Version: "1", From: []string{ours}, To: fork}}},
+		"upgrade from a fork": {file("1", ours), file("2", fork), []SourceChange{{Version: "2", From: []string{ours}, To: fork}}},
+		"only the archive":    {file("1", ours), file("2", ours, fork), []SourceChange{{Version: "2", From: []string{ours}, To: fork}}},
+		"not said before":     {file("1"), file("2", ours), nil},
+		"not said now":        {file("1", ours), file("2"), nil},
+	} {
+		changes := Compute(c.before, c.after)
+		var got []SourceChange
+		for _, ch := range changes {
+			got = append(got, ch.Sources...)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", name, got, c.want)
+		}
 	}
 }
