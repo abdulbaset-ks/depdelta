@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -421,6 +422,10 @@ func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(env.Dir, p)
 		}
+		if isStream(p) {
+			data, err := os.ReadFile(p)
+			return data, arg, err
+		}
 		if err := insideDir(env.Dir, p); err != nil {
 			return nil, "", err
 		}
@@ -506,6 +511,22 @@ func readRegular(path, name string) ([]byte, error) {
 		return nil, refused
 	}
 	return io.ReadAll(f)
+}
+
+// openFile matches the paths that name an open file of this process, such as
+// /dev/stdin and what a shell puts in place of <(command).
+var openFile = regexp.MustCompile(`^(?:/dev/stdin|/dev/fd/\d+|/proc/(?:self|\d+)/fd/\d+)$`)
+
+// isStream reports whether a path given on the command line names a pipe or
+// device, or standard input, rather than a file. The user typed that path, and
+// a pull request cannot put one there: git stores no pipes or devices, and a
+// symbolic link to one is still refused, like any other link.
+func isStream(path string) bool {
+	if openFile.MatchString(path) {
+		return true
+	}
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode()&(os.ModeNamedPipe|os.ModeCharDevice) != 0
 }
 
 // insideDir refuses a path that is written as inside dir but leaves it
