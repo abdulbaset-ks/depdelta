@@ -173,7 +173,11 @@ number of **flags**:
   repository, a URL, a local archive or a folder outside the repository.
   Nothing about such code is checked (no advisories, metadata or code
   inspection). Trusted sources can be allowed in the
-  [config file](#repository-config).
+  [config file](#repository-config). A package from a private registry that
+  the lockfile did not use before gets the flag too; see
+  [registries and digests](#registries-and-digests).
+- `source-changed`: a package kept its version, but the lockfile now
+  downloads it from another registry or expects another digest.
 - `new-publisher`: a different npm account published the new version.
 - `install-script`: a new or updated package runs code at install time: an
   npm install script, or a Composer plugin.
@@ -238,6 +242,56 @@ package as runtime, the safe side. The marker is read from the lockfile the
 change itself edits, so only use the runtime scope where you review lockfile
 changes, and keep flags such as `malicious-code` in `--fail-on`.
 
+### Registries and digests
+
+A lockfile also says where each package downloads from and what the download
+must hash to, and a change to either can hide behind an unchanged version.
+depdelta compares both:
+
+- The same version with another digest is listed and flagged
+  `source-changed`. Only values of the same algorithm are compared, and the
+  strongest one both lockfiles have decides, so adding `sha512` next to
+  `sha1`, or replacing one with the other, is not a change. Neither is a new
+  wheel next to the old ones.
+- The same version from another registry is listed and flagged
+  `source-changed`.
+- Any package from a registry that is neither the public one of its
+  ecosystem, nor used somewhere in the old lockfile, is flagged
+  `non-registry`, unless `sources: allow:` in the
+  [config file](#repository-config) names its host. It is still checked, as
+  the public package of the same name.
+
+A project that installs everything through one private registry sees nothing
+of this in its daily changes. Some cases would repeat for many packages and
+are reported once per registry, with the number of other packages:
+
+- **A new lockfile** has nothing to compare with, so each private registry in
+  it is flagged once. Add the registry to `sources: allow:` before, or in the
+  same change, to avoid that. The same goes for a switch to another package
+  manager.
+- **A move to a mirror**, when the digests show that the content is the same.
+- **An index option in `requirements.txt`**, which is one line for all
+  packages.
+- **More than 10 new versions** from the same new registry.
+
+A version whose digest changed is always reported on its own.
+
+Registries are compared by host, or by the whole URL on hosts that many
+owners share, such as `gitlab.com`, `github.com` and `pkgs.dev.azure.com`.
+`registry.npmjs.org`, `registry.yarnpkg.com` and `registry.npmmirror.com` all
+count as the public npm registry. What each lockfile records:
+
+| Lockfile | Registry | Digest |
+|---|---|---|
+| `package-lock.json`, Yarn 1 | tarball URL | yes |
+| Yarn 2+, `pnpm-lock.yaml`, `bun.lock` | only tarball URLs that differ from the usual one | yes (Yarn 2+: between lockfiles with the same cache key) |
+| `requirements.txt` | `--index-url`, `--extra-index-url` and `--find-links` in the same file | `--hash` |
+| `Pipfile.lock`, `poetry.lock`, `Cargo.lock` | index URL | yes |
+| `uv.lock` | index URL, and the host of each archive | yes |
+| `composer.lock` | archive and repository URLs | the commit |
+| `packages.lock.json`, `Gemfile.lock` | no (gems from other servers are skipped with a warning) | yes (Bundler: with a `CHECKSUMS` section) |
+| `go.mod`, `gradle.lockfile` | no | no |
+
 ### Fixing vulnerabilities
 
 For each vulnerable package, the report gives one upgrade: the smallest
@@ -288,9 +342,10 @@ ignore:
 - `licenses`: a new or updated package whose license is denied, or missing
   from a non-empty `allow` list, is flagged `license-denied`. SPDX
   expressions such as `MIT OR Apache-2.0` are understood.
-- `sources`: git repositories, URLs and paths the project trusts, by host and
-  optional path prefix. Packages from them are still listed, but not flagged
-  `non-registry`.
+- `sources`: git repositories, URLs, private registries and paths the project
+  trusts, by host and optional path prefix. Packages from them are still
+  listed, but not flagged `non-registry`, or `source-changed` for moving
+  there. A changed digest is always flagged.
 - `ignore`: every entry needs a `reason`. After its `expires` date an entry
   stops applying and the report says so. Ignored findings are always listed,
   with their reasons, in every report, so nothing is hidden silently.
@@ -438,10 +493,14 @@ Only package names and versions are sent to these services, never your code.
   are the project's own code and are not listed. Which folders are inside is
   judged from the lockfile's path in the repository; when two files outside
   git are compared, only folders under the lockfile's own folder count.
-- An npm or Yarn 1 tarball on a company registry counts as a registry package
-  when its URL has the registry layout (`/<name>/-/<name>-<version>.tgz`) and
-  no `package.json` in the lockfile asked for a URL. On the public npm
-  registry the URL must name exactly that package and version.
+- An npm tarball on a company registry counts as a registry package when its
+  URL has a registry layout (`/<name>/-/<name>-<version>.tgz`, also with the
+  scope repeated in the file name, or `/download/` instead of `/-/`) and no
+  `package.json` in the lockfile asked for a URL. On the public npm registry
+  the URL must name exactly that package and version. A private registry is
+  only flagged when it is [new to the lockfile](#registries-and-digests).
+- Registries set outside the lockfile (`.npmrc`, `pip.conf`, a requirements
+  file included with `-r`) are not seen.
 - Install-script detection needs an npm v7+ `package-lock.json`, or a
   `composer.lock` (Composer plugins).
 - Code inspection covers npm (including Bun), PyPI and crates.io. Ruby, PHP,

@@ -53,7 +53,7 @@ fail-on: high
 
 A list of flags that make the run fail when any changed package carries one.
 The names are the flags of `--fail-on`: `malicious-code`, `suspicious-code`,
-`not-inspected`, `typosquat`, `provenance-lost`, `non-registry`, `new-publisher`, `install-script`, `recent`,
+`not-inspected`, `typosquat`, `provenance-lost`, `non-registry`, `source-changed`, `new-publisher`, `install-script`, `recent`,
 `license-denied`, `license-changed`, `deprecated` and `major`.
 
 ```yaml
@@ -64,6 +64,10 @@ fail-on-flags: [malicious-code, typosquat, provenance-lost]
 `not-inspected`: code nobody looked at cannot pass a check for bad code. The
 exception is a version the registry does not know, such as a private package.
 Add `not-inspected` to fail on those too.
+
+They also fail on a package flagged `non-registry` or `source-changed`: its code
+comes from somewhere depdelta does not download from. List sources you trust
+under `sources: allow:`.
 
 `license-denied` needs a `licenses` section, since without one nothing is
 ever denied. `recent`, `deprecated` and `license-changed` need package
@@ -128,11 +132,18 @@ licenses:
 
 ### `sources`
 
-Git repositories, download URLs and local paths the project trusts. A package
-installed from outside its registry is flagged `non-registry`, since nothing
-about its code is checked: no advisories, no metadata, no code inspection.
-When every source a change brings in matches an `allow` entry, the change is
-still listed, with its source, but not flagged.
+Git repositories, download URLs, private registries and local paths the
+project trusts. A package installed from outside its registry is flagged
+`non-registry`, since nothing about its code is checked: no advisories, no
+metadata, no code inspection. So is a package from a private registry the
+lockfile did not use before, which is checked only as the public package of
+the same name. When every source a change brings in matches an `allow` entry,
+the change is still listed, with its source, but not flagged. A version that
+moves to an allowed registry is not flagged `source-changed` either, unless
+its digest changed too.
+
+Listing your private registry here matters most for new lockfiles, where
+depdelta has no older version to learn it from.
 
 ```yaml
 sources:
@@ -140,6 +151,7 @@ sources:
     - github.com/your-org          # every repository of an organization
     - github.com/other-org/one-repo
     - git.internal.example         # every path on a host
+    - npm.internal.example         # a private registry or mirror
     - "*.internal.example"         # every subdomain (quote a leading *)
     - file:vendor/                 # archives committed under vendor/
     - path:../shared               # a folder next to the repository

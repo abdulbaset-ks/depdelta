@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -16,41 +17,29 @@ var pinnedReq = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==
 func parseRequirements(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	unpinned, other := 0, 0
-	var logical []string
-	var cur strings.Builder // a line continued so far
-	for _, l := range lines(data) {
-		if head, ok := strings.CutSuffix(l, `\`); ok {
-			cur.WriteString(head + " ")
-			continue
-		}
-		logical = append(logical, cur.String()+l)
-		cur.Reset()
-	}
-	if cur.Len() > 0 {
-		logical = append(logical, cur.String())
-	}
-	for _, l := range logical {
-		l = stripComment(l)
-		l = strings.TrimSpace(l)
-		if l == "" {
-			continue
-		}
-		if target, ok := editableTarget(l); ok {
-			if p, ok := pipDirect("", target); ok {
-				pkgs = append(pkgs, p)
-			} else {
-				other++
-			}
-			continue
-		}
+	var index pipIndexes
+	text := pipDecode(data)
+	for _, l := range pipLogicalLines(text) {
 		if strings.HasPrefix(l, "-") {
-			if hasAnyPrefix(l, "-r", "--requirement", "-c", "--constraint") {
-				other++
+			for _, o := range parsePipOptions(l) {
+				switch o.name {
+				case "--editable":
+					if p, ok := pipDirect("", o.value); ok {
+						pkgs = append(pkgs, p)
+					} else {
+						other++
+					}
+				case "--requirement", "--constraint":
+					other++
+				default:
+					index.option(o)
+				}
 			}
-			continue // pip options such as --index-url
+			continue
 		}
-		if i := strings.Index(l, " --"); i >= 0 {
-			l = l[:i] // per-requirement options such as --hash
+		options := ""
+		if i := strings.Index(l, " -"); i >= 0 {
+			l, options = l[:i], l[i:] // per-requirement options such as --hash
 		}
 		if i := strings.Index(l, ";"); i >= 0 && !strings.Contains(l, "://") {
 			l = l[:i] // environment marker
@@ -76,7 +65,13 @@ func parseRequirements(data []byte) ([]Package, []string, error) {
 			unpinned++
 			continue
 		}
-		pkgs = append(pkgs, Package{Name: normalizePyPI(m[1]), Version: m[3]})
+		pkgs = append(pkgs, Package{Name: normalizePyPI(m[1]), Version: m[3], Digests: pipHashes(options)})
+	}
+	registries := index.registries()
+	for i := range pkgs {
+		if pkgs[i].Source == "" {
+			pkgs[i].Registries = registries
+		}
 	}
 	var warnings []string
 	if unpinned > 0 {
@@ -85,21 +80,74 @@ func parseRequirements(data []byte) ([]Package, []string, error) {
 	if other > 0 {
 		warnings = append(warnings, fmt.Sprintf("skipped %s (includes, or references without a package name)", plural(other, "line")))
 	}
+	if m := pipCoding.FindStringSubmatch(text); m != nil {
+		switch strings.ReplaceAll(strings.ToLower(m[1]), "_", "-") {
+		case "utf-8", "utf8", "ascii", "us-ascii", "latin-1", "iso-8859-1":
+		default:
+			warnings = append(warnings, "the file declares an encoding other than UTF-8 in a comment, which pip follows; it was read as UTF-8, so entries may be missing")
+		}
+	}
 	return pkgs, warnings, nil
 }
 
-// editableTarget returns what an editable install line (-e, --editable)
-// points at.
-func editableTarget(l string) (string, bool) {
-	for _, opt := range []string{"--editable=", "--editable ", "-e ", "-e"} {
-		if rest, ok := strings.CutPrefix(l, opt); ok {
-			if i := strings.Index(rest, " --"); i >= 0 {
-				rest = rest[:i]
-			}
-			return strings.TrimSpace(rest), strings.TrimSpace(rest) != ""
+// pipIndexes collects the package indexes a requirements file names. They
+// apply to every package in it.
+type pipIndexes struct {
+	main    string // --index-url: the last one counts
+	extra   []string
+	noIndex bool
+}
+
+func (x *pipIndexes) option(o pipOption) {
+	switch o.name {
+	case "--index-url", "--pypi-url":
+		x.main = o.value
+	case "--extra-index-url":
+		x.extra = append(x.extra, o.value)
+	case "--find-links":
+		// A local folder of archives is as good as the file that names it.
+		if strings.Contains(o.value, "://") {
+			x.extra = append(x.extra, o.value)
+		}
+	case "--no-index":
+		x.noIndex = true
+	}
+}
+
+// registries lists the indexes pip may install from: PyPI, unless the file
+// says otherwise. (A pip.conf may name another, which depdelta cannot see.)
+func (x *pipIndexes) registries() []string {
+	var out []string
+	switch {
+	case x.main != "":
+		out = append(out, registryURL(x.main))
+	case !x.noIndex:
+		out = append(out, pypiURL)
+	}
+	for _, u := range x.extra {
+		out = union(out, []string{registryURL(u)})
+	}
+	return out
+}
+
+// pipHashes reads the --hash options after a requirement.
+func pipHashes(options string) []Digest {
+	n := strings.Count(options, "--hash")
+	if n == 0 {
+		return nil
+	}
+	out := make([]Digest, 0, n)
+	for f := range strings.FieldsSeq(options) {
+		// "--hash=sha256:<hex>" or "--hash sha256:<hex>"
+		f = strings.Trim(strings.TrimPrefix(f, "--hash="), `"'`)
+		if strings.HasPrefix(f, "-") {
+			continue
+		}
+		if d, ok := hashDigest(f, ""); ok {
+			out = append(out, d)
 		}
 	}
-	return "", false
+	return out
 }
 
 // pipDirect reads a direct reference: a VCS URL ("git+https://host/x.git@<rev>"),
@@ -169,16 +217,6 @@ func archiveName(p string) string {
 	return name
 }
 
-// stripComment removes a "#" comment that starts a line or follows whitespace.
-func stripComment(l string) string {
-	for i := 0; i < len(l); i++ {
-		if l[i] == '#' && (i == 0 || l[i-1] == ' ' || l[i-1] == '\t') {
-			return l[:i]
-		}
-	}
-	return l
-}
-
 // ---- Pipfile.lock ----
 
 func parsePipfile(data []byte) ([]Package, []string, error) {
@@ -186,22 +224,55 @@ func parsePipfile(data []byte) ([]Package, []string, error) {
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return nil, nil, invalid("Pipfile.lock JSON", data, err)
 	}
+	var meta struct {
+		Sources []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"sources"`
+	}
+	if raw, ok := lock["_meta"]; ok {
+		if err := unmarshalExact(raw, &meta); err != nil {
+			return nil, nil, invalid(`"_meta" section`, nil, err)
+		}
+	}
+	// A package without an index comes from the first source.
+	registries := map[string][]string{}
+	for i, s := range meta.Sources {
+		if r := []string{registryURL(s.URL)}; s.URL != "" {
+			registries[s.Name] = r
+			if i == 0 {
+				registries[""] = r
+			}
+		}
+	}
+	sections := make([]string, 0, len(lock))
+	for section := range lock {
+		if section != "_meta" {
+			sections = append(sections, section)
+		}
+	}
+	sort.Strings(sections)
 	var pkgs []Package
 	skipped := 0
-	for _, section := range []string{"default", "develop"} {
-		raw, ok := lock[section]
-		if !ok {
-			continue
-		}
+	// Besides "default" and "develop" there is one section for each custom
+	// category of the Pipfile ([docs]).
+	for _, section := range sections {
 		var deps map[string]struct {
-			Version string `json:"version"`
-			Git     string `json:"git"`
-			Ref     string `json:"ref"`
-			Path    string `json:"path"`
-			File    string `json:"file"`
+			Version string   `json:"version"`
+			Git     string   `json:"git"`
+			Ref     string   `json:"ref"`
+			Path    string   `json:"path"`
+			File    string   `json:"file"`
+			Index   string   `json:"index"`
+			Hashes  []string `json:"hashes"`
 		}
-		if err := json.Unmarshal(raw, &deps); err != nil {
-			return nil, nil, invalid(section+" section", nil, err)
+		if err := unmarshalExact(lock[section], &deps); err != nil {
+			// The name of a custom section is text of the file: leave it out.
+			what := "section of a custom category"
+			if section == "default" || section == "develop" {
+				what = section + " section"
+			}
+			return nil, nil, invalid(what, nil, err)
 		}
 		for name, d := range deps {
 			p := Package{Name: normalizePyPI(name), Dev: section == "develop"}
@@ -221,9 +292,15 @@ func parsePipfile(data []byte) ([]Package, []string, error) {
 					continue
 				}
 				p.Version = strings.TrimPrefix(v, "=")
+				p.Registries = registries[d.Index]
+				for _, h := range d.Hashes {
+					if h, ok := hashDigest(h, ""); ok {
+						p.Digests = append(p.Digests, h)
+					}
+				}
 			}
-			// "develop" holds the [dev-packages]; one also in "default" is
-			// needed at runtime, which dedupe settles.
+			// "develop" holds the [dev-packages]; one also in another
+			// section is needed at runtime, which dedupe settles.
 			pkgs = append(pkgs, p)
 		}
 	}
@@ -251,16 +328,36 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 				Reference         string `toml:"reference"`
 				ResolvedReference string `toml:"resolved_reference"`
 			} `toml:"source"`
+			// Files lists {file, hash}. Poetry before 1.3 keeps them in
+			// [metadata.files] instead. Left undecoded, which is faster.
+			Files any `toml:"files"`
 		} `toml:"package"`
+		Metadata struct {
+			Files map[string]any `toml:"files"`
+		} `toml:"metadata"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
 		return nil, nil, invalid("poetry.lock", data, err)
 	}
 	var pkgs []Package
 	skipped := 0
+	registries := registryCache{}
 	for _, p := range lock.Package {
 		pkg := Package{Name: normalizePyPI(p.Name), Version: p.Version, Dev: poetryDev(p.Category, p.Groups)}
 		src := p.Source
+		if src.Type == "" || src.Type == "legacy" {
+			// "legacy" is any package index; without a source it is PyPI.
+			u := src.URL
+			if u == "" {
+				u = pypiURL
+			}
+			pkg.Registries = registries.get(u)
+			files := p.Files
+			if files == nil {
+				files = lock.Metadata.Files[p.Name]
+			}
+			_, pkg.Digests = pythonFiles(files, "file")
+		}
 		switch src.Type {
 		case "", "legacy":
 		case "git":
@@ -292,6 +389,50 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 	return pkgs, warnings, nil
 }
 
+// pythonFiles reads the archives a poetry.lock or uv.lock lists for a
+// package, as the TOML decoder left them: tables with a hash and, under
+// nameKey, the file's name or URL. It also returns the hosts, other than
+// PyPI's own, that URLs lead to.
+func pythonFiles(files any, nameKey string) (hosts []string, digests []Digest) {
+	add := func(f map[string]any) {
+		name, _ := f[nameKey].(string)
+		if nameKey == "url" {
+			if !strings.HasPrefix(name, "https://files.pythonhosted.org/") && strings.Contains(name, "://") {
+				if h := SourceHost(cleanURL(name)); h != "" {
+					hosts = union(hosts, []string{"https://" + h})
+				} else {
+					hosts = union(hosts, []string{registryURL(name)})
+				}
+			}
+			name, _, _ = strings.Cut(name, "#")
+			name, _, _ = strings.Cut(name, "?")
+			name = name[strings.LastIndex(name, "/")+1:]
+		}
+		if hash, ok := f["hash"].(string); ok {
+			if d, ok := hashDigest(hash, name); ok {
+				digests = append(digests, d)
+			}
+		}
+	}
+	switch list := files.(type) {
+	case map[string]any:
+		add(list)
+	case []map[string]any:
+		digests = make([]Digest, 0, len(list))
+		for _, f := range list {
+			add(f)
+		}
+	case []any:
+		digests = make([]Digest, 0, len(list))
+		for _, f := range list {
+			if f, ok := f.(map[string]any); ok {
+				add(f)
+			}
+		}
+	}
+	return hosts, digests
+}
+
 // poetryDev reports whether a poetry.lock entry is needed only outside the
 // main group: category "dev" in old lockfiles, or a groups list without
 // "main" in new ones. Anything else (both missing, or "main" present)
@@ -321,6 +462,9 @@ type uvPackage struct {
 	Name    string         `toml:"name"`
 	Version string         `toml:"version"`
 	Source  map[string]any `toml:"source"`
+	// Sdist is {url, hash} and Wheels a list of them, left undecoded.
+	Sdist  any `toml:"sdist"`
+	Wheels any `toml:"wheels"`
 	// The project's own entries list its direct dependencies.
 	Dependencies         []uvDep            `toml:"dependencies"`
 	OptionalDependencies map[string][]uvDep `toml:"optional-dependencies"`
@@ -340,6 +484,7 @@ func parseUv(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	var direct map[string]bool
 	skipped := 0
+	registries := registryCache{}
 	for _, p := range lock.Package {
 		if p.local() {
 			if direct == nil {
@@ -366,6 +511,7 @@ func parseUv(data []byte) ([]Package, []string, error) {
 				skipped++
 				continue
 			}
+			pkg.Registries, pkg.Digests = uvRegistries(p, registries.get(str("registry")))
 		case hasAnyKey(p.Source, "virtual"):
 			continue // the project itself
 		case str("git") != "":
@@ -395,6 +541,24 @@ func parseUv(data []byte) ([]Package, []string, error) {
 		warnings = append(warnings, fmt.Sprintf("skipped %s from an unknown kind of source", plural(skipped, "package")))
 	}
 	return pkgs, warnings, nil
+}
+
+// archiveHosts are hosts that well-known indexes serve their archives from.
+var archiveHosts = map[string]string{"download.pytorch.org": "download-r2.pytorch.org"}
+
+// uvRegistries lists the index of a registry package and any other hosts
+// its archives are on, since uv downloads them from the URLs in the
+// lockfile, and the hashes of the archives.
+func uvRegistries(p uvPackage, index []string) ([]string, []Digest) {
+	hosts, digests := pythonFiles(p.Wheels, "url")
+	more, sdist := pythonFiles(p.Sdist, "url")
+	registries := index
+	for _, h := range append(hosts, more...) {
+		if from := SourceHost(index[0]); SourceHost(h) != from && SourceHost(h) != archiveHosts[from] {
+			registries = union(registries, []string{h})
+		}
+	}
+	return registries, append(digests, sdist...)
 }
 
 // markUvDev marks the packages that only the workspace projects' dev

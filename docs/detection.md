@@ -89,7 +89,9 @@ git repository, a URL, a local archive or a folder outside the repository is
 not downloaded (depdelta never fetches code from a URL a pull request
 chose), and it is not looked up by name either, since the registry package
 of the same name is other code. Such a package gets the `non-registry` flag
-instead, with its source and host in the report, for a human to review.
+instead, with its source and host in the report, for a human to review. A
+package from a private registry is inspected as the public package of the
+same name.
 
 ### Limits
 

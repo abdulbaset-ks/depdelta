@@ -30,7 +30,7 @@ func TestRecentGateWithoutADate(t *testing.T) {
 	}
 }
 
-const brokenLock = `{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","resolved":false}}}`
+const brokenLock = `{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0"`
 
 func TestUnreadableLockfileFailsTheGate(t *testing.T) {
 	dir := newRepo(t)

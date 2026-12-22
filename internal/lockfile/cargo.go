@@ -13,9 +13,13 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 			Name    string `toml:"name"`
 			Version string `toml:"version"`
 			Source  string `toml:"source"`
+			// Checksum is missing in the oldest lockfiles, which list them
+			// in [metadata] as "checksum <name> <version> (<source>)".
+			Checksum string `toml:"checksum"`
 			// Entries read "name", "name version" or "name version (source)".
 			Dependencies []string `toml:"dependencies"`
 		} `toml:"package"`
+		Metadata map[string]any `toml:"metadata"`
 	}
 	if _, err := toml.Decode(string(data), &lock); err != nil {
 		return nil, nil, invalid("Cargo.lock", data, err)
@@ -23,6 +27,7 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 	var pkgs []Package
 	var direct map[string]bool
 	other := 0
+	registries := registryCache{}
 	for _, p := range lock.Package {
 		switch {
 		case p.Source == "":
@@ -37,7 +42,15 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 				}
 			}
 		case strings.HasPrefix(p.Source, "registry+"), strings.HasPrefix(p.Source, "sparse+"):
-			pkgs = append(pkgs, Package{Name: p.Name, Version: p.Version})
+			pkg := Package{Name: p.Name, Version: p.Version, Registries: registries.get(p.Source)}
+			sum := p.Checksum
+			if sum == "" && len(lock.Metadata) > 0 {
+				sum, _ = lock.Metadata["checksum "+p.Name+" "+p.Version+" ("+p.Source+")"].(string)
+			}
+			if sum != "" {
+				pkg.Digests = []Digest{{Algo: "sha256", Value: sum}}
+			}
+			pkgs = append(pkgs, pkg)
 		case strings.HasPrefix(p.Source, "git+"):
 			// git+https://github.com/x/y?branch=main#<commit>
 			repo, commit, _ := strings.Cut(p.Source, "#")

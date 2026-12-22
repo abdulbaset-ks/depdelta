@@ -68,6 +68,13 @@ type Package struct {
 	// looked up by name in registries or vulnerability databases, since
 	// a package of the same name there is not the code that is installed.
 	Source string `json:"source,omitempty"`
+	// Registries are the registries a package without a Source downloads
+	// from, as URLs without credentials: several when copies of it, or its
+	// index and files, are on different ones. Empty when the lockfile does
+	// not say. See RegistryKey.
+	Registries []string `json:"-"`
+	// Digests are the hashes the lockfile expects of the package's archives.
+	Digests []Digest `json:"-"`
 }
 
 // Lockfile is a parsed lockfile.
@@ -260,7 +267,8 @@ func atLine(data []byte, err error) string {
 	return fmt.Sprintf(" at line %d", line)
 }
 
-// dropUnsafe removes packages whose name or version holds control or
+// dropUnsafe removes packages without a name or version, which no tool
+// writes, and those whose name or version holds control or
 // invisible formatting characters (such as bidirectional overrides). No
 // registry allows them, and printed in a terminal, a CI log or a pull
 // request comment they could hide text or inject commands.
@@ -268,6 +276,10 @@ func dropUnsafe(pkgs []Package) ([]Package, []string) {
 	var warnings []string
 	kept := pkgs[:0]
 	for _, p := range pkgs {
+		if p.Name == "" || p.Version == "" {
+			warnings = append(warnings, "skipped an entry with an empty name or version")
+			continue
+		}
 		if p.Source != "" && !unsafeText(p.Name) {
 			// A source must stay visible, or hiding a character in a URL
 			// would hide the dependency. Escape it instead.
@@ -311,6 +323,9 @@ func dedupe(pkgs []Package, eco Ecosystem) []Package {
 			if out[i].Source == "" {
 				out[i].Source = p.Source
 			}
+			// One copy from elsewhere must not hide behind the others.
+			out[i].Registries = union(out[i].Registries, p.Registries)
+			out[i].Digests = union(out[i].Digests, p.Digests)
 			continue
 		}
 		idx[k] = len(out)

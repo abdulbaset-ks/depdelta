@@ -34,6 +34,9 @@ type Change struct {
 	// versions present only before it.
 	New  []lockfile.Package
 	Gone []lockfile.Package
+	// Sources says where registry packages now come from, when that needs a
+	// look. A change can have these and neither New nor Gone.
+	Sources []SourceChange
 }
 
 // Compute returns the changes between two parses of the same lockfile,
@@ -59,12 +62,16 @@ func Compute(before, after *lockfile.Lockfile) []Change {
 	for _, p := range after.Packages {
 		get(p.Name).after[p.Version] = p
 	}
+	src := newSourceDiff(eco, before, after)
 	var out []Change
 	for name, s := range byName {
 		c := Change{Name: name, Ecosystem: eco}
 		for v, p := range s.after {
-			if _, ok := s.before[v]; !ok {
+			if old, ok := s.before[v]; ok {
+				c.Sources = src.kept(c.Sources, old, p)
+			} else {
 				c.New = append(c.New, p)
+				c.Sources = src.added(c.Sources, p)
 			}
 		}
 		for v, p := range s.before {
@@ -72,13 +79,14 @@ func Compute(before, after *lockfile.Lockfile) []Change {
 				c.Gone = append(c.Gone, p)
 			}
 		}
-		if len(c.New) == 0 && len(c.Gone) == 0 {
+		if len(c.New) == 0 && len(c.Gone) == 0 && len(c.Sources) == 0 {
 			continue
 		}
 		c.From = sortedVersions(s.before)
 		c.To = sortedVersions(s.after)
 		sortPackages(c.New)
 		sortPackages(c.Gone)
+		sortSources(c.Sources)
 		c.Kind = classify(c.From, c.To)
 		if (c.Kind == Upgraded || c.Kind == Downgraded) && (s.before[c.From[0]].Source != "" || s.after[c.To[0]].Source != "") {
 			// A commit or URL is not a version number: neither side is newer.
@@ -87,7 +95,7 @@ func Compute(before, after *lockfile.Lockfile) []Change {
 		out = append(out, c)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return src.mergeOnce(out)
 }
 
 func classify(from, to []string) Kind {

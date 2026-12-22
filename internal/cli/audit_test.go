@@ -195,10 +195,10 @@ func TestAuditUnreadableLockfileIsNotNoChanges(t *testing.T) {
 	dir := newRepo(t)
 	git(t, dir, "checkout", "-q", "main")
 	git(t, dir, "checkout", "-q", "-b", "broken")
-	write(t, filepath.Join(dir, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"a":{"version":"1.0.0","resolved":false}}}`))
+	write(t, filepath.Join(dir, "package-lock.json"), []byte(brokenLock))
 	r := runCLI(t, dir, append([]string{"--base", "main", "--format", "markdown", "--fail-on", "any"}, fakeAPIs(t)...)...)
-	if strings.Contains(r.stdout, "No lockfile changes found.") {
-		t.Errorf("exit %d, and the report says no lockfile changed:\n%s", r.code, r.stdout)
+	if r.code != ExitFailed || strings.Contains(r.stdout, "No lockfile changes found.") {
+		t.Errorf("exit %d, or the report says no lockfile changed:\n%s", r.code, r.stdout)
 	}
 }
 

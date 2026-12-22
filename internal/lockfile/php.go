@@ -1,7 +1,6 @@
 package lockfile
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -33,7 +32,7 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 		Packages    []composerPkg `json:"packages"`
 		PackagesDev []composerPkg `json:"packages-dev"`
 	}
-	if err := json.Unmarshal(data, &lock); err != nil {
+	if err := unmarshalExact(data, &lock); err != nil {
 		return nil, nil, invalid("composer.lock JSON", data, err)
 	}
 	// Composer has written notification-url since 2012; a lockfile without
@@ -42,6 +41,7 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 	for _, p := range append(append([]composerPkg{}, lock.Packages...), lock.PackagesDev...) {
 		recordsNotify = recordsNotify || p.NotificationURL != ""
 	}
+	registries := registryCache{}
 	var pkgs []Package
 	skipped := 0
 	add := func(list []composerPkg, dev bool) {
@@ -71,6 +71,9 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 					continue
 				}
 			}
+			if pkg.Source == "" {
+				pkg.Registries, pkg.Digests = composerDownloads(p, registries)
+			}
 			pkgs = append(pkgs, pkg)
 		}
 	}
@@ -81,6 +84,34 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 		warnings = append(warnings, fmt.Sprintf("skipped %s without a name, tagged release or source", plural(skipped, "package")))
 	}
 	return pkgs, warnings, nil
+}
+
+// composerDownloads lists the hosts a release downloads from, as an archive
+// (dist) or a repository (source), and the commits they are at. Packagist
+// records no hash of the archive, but its URL names the commit. A URL that
+// does not is compared itself.
+func composerDownloads(p composerPkg, cache registryCache) (registries []string, digests []Digest) {
+	add := func(u, ref string) {
+		host := SourceHost(gitURL(u))
+		if host == "" {
+			return
+		}
+		registries = union(registries, cache.get("https://"+host))
+		if ref != "" {
+			digests = union(digests, []Digest{{Algo: "git", Value: ref}})
+		}
+	}
+	if u := distURL(p); u != "" {
+		ref := p.Dist.Reference
+		if ref == "" || !strings.Contains(u, ref) {
+			ref = cleanURL(u)
+		}
+		add(u, ref)
+	}
+	if u := sourceURL(p); u != "" {
+		add(u, p.Source.Reference)
+	}
+	return registries, digests
 }
 
 // composerRelease reports whether p is a tagged release, which advisories can
@@ -118,7 +149,7 @@ func composerRegistry(p composerPkg, recordsNotify bool) bool {
 var packagistHosts = map[string]bool{
 	"api.github.com": true, "github.com": true, "codeload.github.com": true,
 	"gitlab.com": true, "bitbucket.org": true, "api.bitbucket.org": true,
-	"packagist.org": true, "repo.packagist.org": true,
+	"codeberg.org": true, "packagist.org": true, "repo.packagist.org": true,
 }
 
 func distURL(p composerPkg) string {

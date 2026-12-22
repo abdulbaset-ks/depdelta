@@ -405,29 +405,26 @@ func nonRegistrySpec(spec string) bool {
 var publicNpmRegistries = map[string]bool{"registry.npmjs.org": true, "registry.yarnpkg.com": true, "registry.npmmirror.com": true}
 
 // npmRegistryTarball reports whether u is the registry tarball of name at
-// version: <registry>/<name>/-/<unscoped name>-<version>.tgz. A URL on a
-// public registry must name exactly this package; another host (a company
+// version (see npmTarballBase), and the base URL of that registry. A URL on
+// a public registry must name exactly this package; another host (a company
 // registry or mirror) passes when the URL has the registry layout and no
-// manifest asked for a URL.
-func npmRegistryTarball(u, name, version string) bool {
+// manifest asked for a URL. Whether the project should trust that host is
+// for the diff to judge, by its RegistryKey.
+func npmRegistryTarball(u, name, version string) (base string, ok bool) {
 	u, _, _ = strings.Cut(u, "#")
 	pu, err := url.Parse(u)
 	if err != nil || (pu.Scheme != "https" && pu.Scheme != "http") || pu.Host == "" {
-		return false
+		return "", false
 	}
 	p, err := url.PathUnescape(pu.EscapedPath())
 	if err != nil {
-		return false
-	}
-	unscoped := name
-	if i := strings.LastIndex(name, "/"); i >= 0 {
-		unscoped = name[i+1:]
+		return "", false
 	}
 	if strings.EqualFold(pu.Hostname(), "npm.pkg.github.com") {
 		// GitHub Packages: /download/<name>/<version>/<hash>
-		return strings.HasPrefix(p, "/download/"+name+"/"+version+"/")
+		return "https://npm.pkg.github.com", strings.HasPrefix(p, "/download/"+name+"/"+version+"/")
 	}
-	return strings.HasSuffix(p, "/"+name+"/-/"+unscoped+"-"+version+".tgz")
+	return npmTarballBase(pu, p, name, version)
 }
 
 // npmPublicHost reports whether u is on a public npm registry.
@@ -436,17 +433,22 @@ func npmPublicHost(u string) bool {
 	return err == nil && publicNpmRegistries[strings.ToLower(pu.Hostname())]
 }
 
-// npmResolved classifies where an npm, Yarn or pnpm entry was downloaded
-// from. specAsked is true when some manifest asked for this package by URL,
-// git or path. It returns an empty source for the registry.
-func npmResolved(name, version, resolved string, specAsked bool) (source, ver string) {
-	switch {
-	case resolved == "":
-		return "", version
-	case strings.HasPrefix(resolved, "http://"), strings.HasPrefix(resolved, "https://"):
-		if !isGitRef(resolved) && npmRegistryTarball(resolved, name, version) && (npmPublicHost(resolved) || !specAsked) {
-			return "", version
+// npmResolved classifies where an npm, Yarn, pnpm or Bun entry was
+// downloaded from. specAsked is true when some manifest asked for this
+// package by URL, git or path. For a registry package the source is empty
+// and registry is the registry's base URL, or empty when not recorded.
+func npmResolved(name, version, resolved string, specAsked bool) (source, ver, registry string) {
+	if resolved == "" {
+		return "", version, ""
+	}
+	if base, ok := publicNpmTarball(resolved, name, version); ok {
+		return "", version, base
+	}
+	if hasAnyPrefix(resolved, "http://", "https://") && !isGitRef(resolved) {
+		if base, ok := npmRegistryTarball(resolved, name, version); ok && (npmPublicHost(resolved) || !specAsked) {
+			return "", version, base
 		}
 	}
-	return sourceFor(resolved)
+	source, ver = sourceFor(resolved)
+	return source, ver, ""
 }

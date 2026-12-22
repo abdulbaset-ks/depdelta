@@ -25,7 +25,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			PeerDependencies     map[string]string `json:"peerDependencies"`
 		} `json:"workspaces"`
 	}
-	if err := json.Unmarshal(stripJSONC(data), &lock); err != nil {
+	if err := unmarshalExact(stripJSONC(data), &lock); err != nil {
 		return nil, nil, invalid("bun.lock", data, err)
 	}
 	if lock.LockfileVersion == nil {
@@ -72,6 +72,20 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		p := Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]}
 		switch {
 		case looksLikeVersion(version):
+			// ["name@version", tarball URL or "", {metadata}, integrity]. The
+			// URL is empty for the default registry.
+			var tarball, integrity, registry string
+			if len(entry) > 1 && json.Unmarshal(entry[1], &tarball) != nil {
+				tarball = "" // no URL: the metadata follows
+			}
+			if json.Unmarshal(entry[len(entry)-1], &integrity) != nil {
+				integrity = ""
+			}
+			if len(entry) > 1 && tarball == integrity {
+				integrity = "" // the URL is the last element
+			}
+			p.Source, p.Version, registry = npmResolved(name, version, tarball, false)
+			p.Registries, p.Digests = npmRegistries(registry), npmDigests(p.Source, integrity)
 		case strings.HasPrefix(version, "workspace:"):
 			continue // a workspace member: the project's own code
 		case strings.HasPrefix(version, "link:"):
@@ -121,7 +135,7 @@ func bunRequired(pkgs map[string][]json.RawMessage) map[string]bool {
 			if len(raw) == 0 || raw[0] != '{' {
 				continue
 			}
-			if json.Unmarshal(raw, &meta) != nil {
+			if unmarshalExact(raw, &meta) != nil {
 				for key := range pkgs {
 					required[key] = true
 				}

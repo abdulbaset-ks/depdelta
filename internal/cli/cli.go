@@ -110,7 +110,7 @@ func Run(ctx context.Context, args []string, env Env) int {
 	fset.StringVar(&o.output, "output", "", "write the report to this file instead of standard output")
 	fset.StringVar(&o.output, "o", "", "shorthand for --output")
 	fset.StringVar(&o.sarif, "sarif", "", "also write a SARIF report to this file, for GitHub Code Scanning")
-	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code,\nnot-inspected, typosquat, provenance-lost, non-registry,\ninstall-script, recent, new-publisher, license-denied, license-changed,\ndeprecated, major), comma-separated; overrides the config file")
+	fset.StringVar(&o.failOn, "fail-on", "none", "exit with status 1 on: a vulnerability severity (any, low, moderate,\nhigh, critical) and/or flags (malicious-code, suspicious-code,\nnot-inspected, typosquat, provenance-lost, non-registry,\nsource-changed, install-script, recent, new-publisher, license-denied, license-changed,\ndeprecated, major), comma-separated; overrides the config file")
 	fset.StringVar(&o.scope, "vulnerability-scope", "all", "which changes the severity in --fail-on counts: all, or runtime to leave out\nvulnerabilities in dev-only dependencies (flags still count for them);\noverrides the config file")
 	fset.StringVar(&o.config, "config", "", "read the config from this file (default: .depdelta.yml in the repository root)")
 	fset.StringVar(&o.minAge, "min-age", "7d", "flag versions published more recently than this (e.g. 72h, 14d; 0 disables)")

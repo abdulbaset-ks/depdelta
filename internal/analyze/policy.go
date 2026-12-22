@@ -87,7 +87,7 @@ func ParsePolicy(s string) (Policy, error) {
 			}
 		}
 		if !found {
-			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, not-inspected, typosquat, provenance-lost, non-registry, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
+			return p, fmt.Errorf("--fail-on: unknown value %q (use a severity: any, low, moderate, high, critical; or a flag: malicious-code, suspicious-code, not-inspected, typosquat, provenance-lost, non-registry, source-changed, install-script, recent, new-publisher, license-denied, license-changed, deprecated, major)", part)
 		}
 	}
 	return p, nil
@@ -138,6 +138,11 @@ func (r *Result) Violations(p Policy) []string {
 			// packages are the exception: see NotInspected.NotFound.
 			if c.HasFlag(FlagNotInspected) && (all || missed && c.shouldBeInspected()) {
 				out = append(out, fmt.Sprintf("%s: %s was not fully inspected (%s)", f.Path, c.Name, FlagNotInspected))
+			}
+			// The inspector reads the public registry's copy. When the lockfile
+			// installs from elsewhere, that is not the code that would run.
+			if missed && (c.HasFlag(FlagNonRegistry) || c.HasFlag(FlagSourceChanged)) {
+				out = append(out, fmt.Sprintf("%s: %s does not install the public registry's copy, so its code was not inspected; allow the source if you trust it", f.Path, c.Name))
 			}
 		}
 	}
