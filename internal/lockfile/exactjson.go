@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/BurntSushi/toml"
 )
 
 // unmarshalExact is json.Unmarshal with object keys matched to struct fields
@@ -19,7 +22,7 @@ import (
 // that, and only when it finds one is the document decoded the slow way.
 func unmarshalExact(data []byte, v any) error {
 	t := reflect.TypeOf(v).Elem()
-	if !hasLooseKey(data, jsonFieldNames(t)) || !json.Valid(data) {
+	if !hasLooseKey(data, fieldNamesOf(t, "json")) || !json.Valid(data) {
 		return json.Unmarshal(data, v)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -28,7 +31,7 @@ func unmarshalExact(data []byte, v any) error {
 	if err := dec.Decode(&tree); err != nil {
 		return err
 	}
-	dropLooseKeys(tree, t)
+	dropLooseKeys(tree, t, "json")
 	clean, err := json.Marshal(tree)
 	if err != nil {
 		return err
@@ -40,7 +43,85 @@ func unmarshalExact(data []byte, v any) error {
 	return nil
 }
 
-// fieldNames are the JSON names of every struct field below a type.
+// maxTOMLDepth is how deep brackets may nest. The TOML decoder calls itself
+// for each level, and millions of them end the program.
+const maxTOMLDepth = 1000
+
+// decodeTOMLExact is unmarshalExact for TOML, whose decoder matches names
+// just as loosely. Poetry, uv and Cargo do not.
+func decodeTOMLExact(data []byte, v any) error {
+	if tomlDepth(data) > maxTOMLDepth {
+		return errTooDeep
+	}
+	md, err := toml.Decode(string(data), v)
+	if err != nil {
+		return err
+	}
+	t := reflect.TypeOf(v).Elem()
+	names := fieldNamesOf(t, "toml")
+	if slices.ContainsFunc(md.Keys(), func(k toml.Key) bool { return len(k) > maxTOMLDepth }) {
+		return errTooDeep // a.a.a.a...
+	}
+	loose := slices.ContainsFunc(md.Keys(), func(k toml.Key) bool { return names.differs([]byte(k[len(k)-1])) })
+	if !loose {
+		return nil
+	}
+	var tree map[string]any
+	if _, err := toml.Decode(string(data), &tree); err != nil {
+		return err
+	}
+	dropLooseKeys(tree, t, "toml")
+	var clean bytes.Buffer
+	if err := toml.NewEncoder(&clean).Encode(tree); err != nil {
+		return err
+	}
+	// Start from an empty value: what the first pass set must not stay.
+	reflect.ValueOf(v).Elem().SetZero()
+	if _, err := toml.Decode(clean.String(), v); err != nil {
+		return errors.New("a value has the wrong type") // the position is not one in data
+	}
+	return nil
+}
+
+var errTooDeep = errors.New("too deeply nested")
+
+// tomlDepth returns how deep brackets nest outside strings and comments.
+func tomlDepth(data []byte) int {
+	depth, deepest := 0, 0
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '[', '{':
+			depth++
+			deepest = max(deepest, depth)
+		case ']', '}':
+			depth--
+		case '#':
+			n := bytes.IndexByte(data[i:], '\n')
+			if n < 0 {
+				return deepest
+			}
+			i += n
+		case '"', '\'':
+			end := []byte{c}
+			if bytes.HasPrefix(data[i:], []byte{c, c, c}) {
+				end = []byte{c, c, c}
+			}
+			for i += len(end); i < len(data) && (data[i] != c || !bytes.HasPrefix(data[i:], end)); i++ {
+				if c == '"' && data[i] == '\\' {
+					i++
+				}
+			}
+			i += len(end) - 1
+			for n := 0; n < 2 && len(end) == 3 && i+1 < len(data) && data[i+1] == c; n++ {
+				i++ // one or two more quotes belong to the string
+			}
+		}
+	}
+	return deepest
+}
+
+// fieldNames are the names of every struct field below a type, as its tags
+// ("json" or "toml") give them.
 type fieldNames struct {
 	exact map[string]bool
 	list  [][]byte
@@ -48,7 +129,7 @@ type fieldNames struct {
 
 var fieldNamesCache sync.Map // reflect.Type to *fieldNames
 
-func jsonFieldNames(t reflect.Type) *fieldNames {
+func fieldNamesOf(t reflect.Type, tag string) *fieldNames {
 	if n, ok := fieldNamesCache.Load(t); ok {
 		return n.(*fieldNames)
 	}
@@ -67,7 +148,7 @@ func jsonFieldNames(t reflect.Type) *fieldNames {
 		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
 			walk(t.Elem())
 		case reflect.Struct:
-			for name, field := range jsonFields(t) {
+			for name, field := range taggedFields(t, tag) {
 				if !names.exact[name] {
 					names.exact[name] = true
 					names.list = append(names.list, []byte(name))
@@ -81,13 +162,13 @@ func jsonFieldNames(t reflect.Type) *fieldNames {
 	return names
 }
 
-// jsonFields maps the JSON names of a struct's fields to their types. The
-// structs in this package tag every field and embed none.
-func jsonFields(t reflect.Type) map[string]reflect.Type {
+// taggedFields maps the names a struct's tags give its fields to their types.
+// The structs in this package tag every field and embed none.
+func taggedFields(t reflect.Type, tag string) map[string]reflect.Type {
 	out := map[string]reflect.Type{}
 	for i := range t.NumField() {
 		f := t.Field(i)
-		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
+		if name, _, _ := strings.Cut(f.Tag.Get(tag), ","); name != "" && name != "-" {
 			out[name] = f.Type
 		}
 	}
@@ -101,33 +182,38 @@ func opaqueJSON(t reflect.Type) bool {
 	return t.Implements(unmarshalerType) || reflect.PointerTo(t).Implements(unmarshalerType)
 }
 
-// dropLooseKeys deletes the keys of tree that encoding/json would match to a
+// dropLooseKeys deletes the keys of tree that a decoder would match to a
 // field of t although their case differs. Keys of maps are left alone.
-func dropLooseKeys(tree any, t reflect.Type) {
+func dropLooseKeys(tree any, t reflect.Type, tag string) {
 	if opaqueJSON(t) {
 		return
 	}
 	switch t.Kind() {
 	case reflect.Pointer:
-		dropLooseKeys(tree, t.Elem())
+		dropLooseKeys(tree, t.Elem(), tag)
 	case reflect.Slice, reflect.Array:
-		if list, ok := tree.([]any); ok {
+		switch list := tree.(type) {
+		case []any:
 			for _, x := range list {
-				dropLooseKeys(x, t.Elem())
+				dropLooseKeys(x, t.Elem(), tag)
+			}
+		case []map[string]any: // [[tables]] in TOML
+			for _, x := range list {
+				dropLooseKeys(x, t.Elem(), tag)
 			}
 		}
 	case reflect.Map:
 		if m, ok := tree.(map[string]any); ok {
 			for _, x := range m {
-				dropLooseKeys(x, t.Elem())
+				dropLooseKeys(x, t.Elem(), tag)
 			}
 		}
 	case reflect.Struct:
 		if m, ok := tree.(map[string]any); ok {
-			fields := jsonFields(t)
+			fields := taggedFields(t, tag)
 			for k, x := range m {
 				if ft, ok := fields[k]; ok {
-					dropLooseKeys(x, ft)
+					dropLooseKeys(x, ft, tag)
 				} else {
 					delete(m, k)
 				}
@@ -178,6 +264,11 @@ func (n *fieldNames) loose(key []byte) bool {
 		// Of the escapes only \u can stand for a letter or a dash.
 		return bytes.Contains(key, []byte(`\u`))
 	}
+	return n.differs(key)
+}
+
+// differs reports whether key is a field's name but for its case.
+func (n *fieldNames) differs(key []byte) bool {
 	if n.exact[string(key)] {
 		return false
 	}

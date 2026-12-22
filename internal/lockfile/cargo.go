@@ -3,8 +3,6 @@ package lockfile
 import (
 	"fmt"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 )
 
 func parseCargo(data []byte) ([]Package, []string, error) {
@@ -21,7 +19,7 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 		} `toml:"package"`
 		Metadata map[string]any `toml:"metadata"`
 	}
-	if _, err := toml.Decode(string(data), &lock); err != nil {
+	if err := decodeTOMLExact(data, &lock); err != nil {
 		return nil, nil, invalid("Cargo.lock", data, err)
 	}
 	var pkgs []Package

@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-
-	"github.com/BurntSushi/toml"
 )
 
 // ---- requirements.txt ----
@@ -336,7 +334,7 @@ func parsePoetry(data []byte) ([]Package, []string, error) {
 			Files map[string]any `toml:"files"`
 		} `toml:"metadata"`
 	}
-	if _, err := toml.Decode(string(data), &lock); err != nil {
+	if err := decodeTOMLExact(data, &lock); err != nil {
 		return nil, nil, invalid("poetry.lock", data, err)
 	}
 	var pkgs []Package
@@ -478,7 +476,7 @@ func parseUv(data []byte) ([]Package, []string, error) {
 	var lock struct {
 		Package []uvPackage `toml:"package"`
 	}
-	if _, err := toml.Decode(string(data), &lock); err != nil {
+	if err := decodeTOMLExact(data, &lock); err != nil {
 		return nil, nil, invalid("uv.lock", data, err)
 	}
 	var pkgs []Package
