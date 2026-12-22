@@ -116,8 +116,9 @@ if [[ "${INPUT_COMMENT:-true}" == "true" && -n "${PR_NUMBER:-}" ]]; then
   [[ "$me" =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]] || me='github-actions[bot]'
   existing="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate \
     --jq ".[] | select(.user.login == \"$me\" and (.body | startswith(\"$marker\"))) | .id" 2>/dev/null | head -n 1 || true)"
-  if grep -q "^No lockfile changes found\.$" "$report" && [[ -z "$existing" ]]; then
-    log "no lockfile changes; not commenting"
+  # A pull request that only edits the config can still switch checks off.
+  if [[ -z "$existing" ]] && grep -q "^No lockfile changes found\.$" "$report" && ! grep -q '^> \*\*Policy changed:\*\*' "$report"; then
+    log "no lockfile or policy changes; not commenting"
   elif [[ -n "$existing" ]] && gh api --silent -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$existing" -F "body=@$report" 2>/dev/null; then
     log "updated comment $existing"
   elif gh api --silent -X POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F "body=@$report" 2>/dev/null; then
