@@ -108,8 +108,8 @@ the upload fails there; the comment fallback and job summary still work.
 | `typosquat` | error | 8.0 | A new package's name imitates a popular package. |
 | `provenance-lost` | warning | 7.0 | Published without the provenance or trusted publishing the previous version had. |
 | `suspicious-code` | warning | 5.0 | The new code does something risky worth a human look. |
-| `not-inspected` | warning | 5.0 | A new version's code could not be inspected, or not all of it. The message gives the reason. |
-| `source-changed` | warning | 7.0 | A package kept its version, but downloads from another registry or has another digest. |
+| `not-inspected` | warning | 5.0 | A new version's code could not be inspected, or not all of it, or a new or changed lockfile entry could not be read. The message gives the reason. |
+| `source-changed` | warning | 7.0 | A package kept its version, but downloads from another registry or has another digest, or a Packagist package comes from another repository. |
 | `non-registry` | warning | 5.0 | A new or changed package comes from a git repository, a URL, a local archive, a folder outside the repository or a private registry new to the lockfile. The result's `sources` property lists them. |
 | `new-publisher` | note | 3.0 | A different npm account published the new version. |
 | `install-script` | note | 3.0 | A new or updated package runs code at install time (an npm install script or a Composer plugin). |

@@ -107,7 +107,9 @@ happens when:
 - npm's `package.json` does not parse;
 - a zip entry cannot be unpacked;
 - downloading and inspecting the version takes over three minutes;
-- the change adds more than 200 new package versions.
+- the change adds more than 200 new package versions;
+- depdelta cannot make sense of a new or changed lockfile entry, so it does not
+  know what to download (see [Limits](../README.md#limits) in the README).
 
 **The 404 exception.** A version the registry answers "not found" for is
 flagged and named in the report, but does not fail `malicious-code` or

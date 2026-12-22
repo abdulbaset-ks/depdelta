@@ -76,6 +76,24 @@ before**):
 - A lockfile named on the command line, or in the action's `paths`, that exists
   neither in the base revision nor in the work tree is an error.
 - An interrupted run exits with status 2 instead of printing a report.
+- Lockfile entries that depdelta cannot make sense of were skipped with a
+  warning, or without one. They are now listed, and flagged `not-inspected`
+  when they are new or changed, or `non-registry` when it is clear that they
+  lead out of the registry. The most common ones are `requirements.txt` lines
+  without an exact `==` pin; others are `Pipfile.lock` packages without a
+  version, included requirements files depdelta would not find itself, unknown
+  kinds of sources, Yarn `exec:` packages, npm versions that are ranges, and
+  names with invisible characters. An unchanged entry never fails a run.
+- Gems from servers other than rubygems.org are checked like packages from
+  other private registries instead of being skipped, and Yarn 2+ packages with
+  a patch (`patch:`) are checked as the package they patch.
+- URLs are read the way package managers read them. One with its scheme in
+  upper case, without slashes after `https:` or with a line break in it was
+  taken for a folder in the repository and left out, and so was a GitHub
+  shorthand (`user/repo`) in `package-lock.json`. A URL with an unknown scheme
+  is `non-registry`.
+- The action also comments on a pull request that changes no lockfile when it
+  edits `.depdelta.yml` in a way the report warns about.
 
 Fixed:
 
@@ -98,8 +116,30 @@ Fixed:
   registry's copy and not the one that would be installed. **This can fail
   builds that passed before**, for example with a new git dependency; add
   sources you trust to `sources: allow:`.
-- JSON lockfiles: keys are matched by exact case, as the package managers do.
-  A key such as `"Resolved"` could override `"resolved"`.
+- JSON and TOML lockfiles: keys are matched by exact case, as the package
+  managers do. A key such as `"Resolved"` could override `"resolved"`.
+- Yarn 1 lockfiles are read by Yarn's own rules: quoted property names,
+  optional colons, several properties on a line, and the last of equal keys.
+  A file that mixes entries of Yarn 1 and Yarn 2+ is an error.
+- `composer.lock`: a mirror of a package counts as a place it downloads from,
+  and a package that moves to another repository is flagged `source-changed`,
+  whether or not its version changes.
+- `uv.lock`: of several kinds of source in one entry, the one uv uses counts. A
+  wheel named after another project is `non-registry`, and so is an archive of
+  another owner on a host many share.
+- `pnpm-lock.yaml`: the downloads of a runtime (`node@runtime:`) are listed, a
+  tarball path without a scheme is resolved against the registry, the key
+  decides which package an entry is, and all documents of the file are read.
+- More hosts count as shared by many owners, where registries are compared by
+  their whole URL: Codeberg, Gemfury, packagecloud, MyGet, Anaconda, Private
+  Packagist, GitHub's RubyGems registry, and S3 and Google Cloud buckets.
+- One `ignore` entry could silence a new registry for every package that moved
+  to it. It covers its own package only.
+- An `ignore` entry with a `version` also covers `source-changed` for that
+  version.
+- A report is not written through a linked folder that leads out of the
+  directory depdelta runs in.
+- A deeply nested TOML lockfile no longer ends the program.
 - `requirements.txt` is read by pip's rules: a comment line never continues,
   joined lines get no extra space, form feeds and other Unicode line breaks
   end a line, and long options may be abbreviated. Files with a byte order

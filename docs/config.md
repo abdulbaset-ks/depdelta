@@ -61,7 +61,9 @@ fail-on-flags: [malicious-code, typosquat, provenance-lost]
 ```
 
 `malicious-code` and `suspicious-code` also fail on a package that is
-`not-inspected`: code nobody looked at cannot pass a check for bad code. The
+`not-inspected`: code nobody looked at cannot pass a check for bad code. That
+includes a new or changed entry depdelta cannot make sense of, such as a line
+in `requirements.txt` without an exact `==` version. The
 exception is a version the registry does not know, such as a private package.
 Add `not-inspected` to fail on those too.
 
@@ -193,7 +195,7 @@ vulnerability or the findings of a package, and must say why.
 |---|---|---|
 | `id` | `id` or `package` | A vulnerability id. Aliases count too: `CVE-2024-1234` also ignores the `GHSA-` record for the same flaw. |
 | `package` | `id` or `package` | A package name. With `id`, the vulnerability is ignored only in this package; without, every finding of the package is (vulnerabilities and every flag, including `malicious-code`, `install-script` and `license-denied`). |
-| `version` | no | Only this version of `package` (the version the change brings in). The entry then covers only a change that brings in exactly this version. |
+| `version` | no | Only this version of `package`: one the change brings in, or one that kept its number and is flagged `source-changed`. The entry then covers flags only when the change is about no other version. |
 | `ecosystem` | no | Only in this ecosystem: `npm`, `PyPI`, `Go`, `crates.io`, `RubyGems`, `Packagist`, `NuGet` or `Maven`. |
 | `reason` | yes | Why it is safe to ignore. Shown in every report. |
 | `expires` | no | The last day the entry applies, as `YYYY-MM-DD` (UTC). |
@@ -239,6 +241,10 @@ is reported (and can fail the run) again, and the report shows a note such as:
 An entry with a `package` but no `id` or `version` also hides findings in
 every future version of that package, including `malicious-code` if a later
 release is compromised. Prefer adding `version`, `expires`, or both.
+
+A registry that many packages move to is reported on one of them. Ignoring that
+package does not cover the others: the report moves to the next one. To accept
+the registry, list it under `sources: allow:`.
 
 Ignore entries only hide findings; the package change itself is still listed.
 Vulnerabilities that were already present before the change never fail a
@@ -306,9 +312,12 @@ So a new `ignore` entry, a new trusted source or a dropped flag takes effect
   update the one that needs it.
 - The first pull request that adds a config has no config at the base, so its
   `ignore`, `sources` and other loosening settings do not count in it.
-- In a run on `push`, the base is the previous commit. A push that brings in
-  an exception together with the dependency it is for still reports the
-  finding, once.
+- In a run on `push`, the base is what the branch held before the push. A push
+  that brings in an exception together with the dependency it is for still
+  reports the finding, once.
+- That also means that on a branch, rules pushed earlier count in later
+  pushes, although nobody has merged or reviewed them. Rely on the
+  `pull_request` run, and limit `push` runs to protected branches.
 - The base revision itself counts, not the commit where the branch split off,
   so an old branch cannot bring back rules that were since removed.
 - Deleting the config also takes effect after it is merged.

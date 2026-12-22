@@ -161,7 +161,9 @@ number of **flags**:
   (about 3% of legitimate new packages, more for PyPI).
 - `not-inspected`: the code of a new version could not be inspected, or not
   all of it, so nothing says it is clean. The report gives the reason, for
-  example an archive that is too large, damaged or not in the registry.
+  example an archive that is too large, damaged or not in the registry. So
+  does an entry that depdelta cannot make sense of, such as a requirement
+  without an exact version, when it is new or changed.
   `malicious-code` and `suspicious-code` fail on it too, except for a version
   the registry does not know (HTTP 404), such as a private package. Name
   `not-inspected` to fail on those as well. Excuse a package you reviewed
@@ -177,7 +179,8 @@ number of **flags**:
   the lockfile did not use before gets the flag too; see
   [registries and digests](#registries-and-digests).
 - `source-changed`: a package kept its version, but the lockfile now
-  downloads it from another registry or expects another digest.
+  downloads it from another registry or expects another digest. Or a Packagist
+  package, at any version, now comes from another repository.
 - `new-publisher`: a different npm account published the new version.
 - `install-script`: a new or updated package runs code at install time: an
   npm install script, or a Composer plugin.
@@ -255,6 +258,11 @@ depdelta compares both:
   wheel next to the old ones.
 - The same version from another registry is listed and flagged
   `source-changed`.
+- A Packagist package whose archive or repository is now under another
+  owner or name on GitHub, GitLab, Bitbucket or Codeberg is flagged
+  `source-changed`, also when its version changes: Packagist keeps no files of
+  its own, so a fork looks like the package itself. Projects do move (about 1
+  in 300 updates in our sample of lockfiles), so check who the new owner is.
 - Any package from a registry that is neither the public one of its
   ecosystem, nor used somewhere in the old lockfile, is flagged
   `non-registry`, unless `sources: allow:` in the
@@ -266,18 +274,23 @@ of this in its daily changes. Some cases would repeat for many packages and
 are reported once per registry, with the number of other packages:
 
 - **A new lockfile** has nothing to compare with, so each private registry in
-  it is flagged once. Add the registry to `sources: allow:` before, or in the
-  same change, to avoid that. The same goes for a switch to another package
-  manager.
+  it is flagged once. Add the registry to `sources: allow:` in an earlier
+  change to avoid that. The same goes for a switch to another package manager.
 - **A move to a mirror**, when the digests show that the content is the same.
 - **An index option in `requirements.txt`**, which is one line for all
   packages.
 - **More than 10 new versions** from the same new registry.
 
-A version whose digest changed is always reported on its own.
+A version whose digest changed is always reported on its own. When an `ignore`
+entry covers the package that stands for the others, the next one that is not
+ignored takes its place.
 
 Registries are compared by host, or by the whole URL on hosts that many
-owners share, such as `gitlab.com`, `github.com` and `pkgs.dev.azure.com`.
+owners share: `github.com`, `gitlab.com`, `bitbucket.org`, `codeberg.org`,
+`pkgs.dev.azure.com`, `*.pkg.dev`, Cloudsmith, Gemfury, packagecloud, MyGet,
+Anaconda's PyPI channels, Private Packagist, GitHub's RubyGems registry, and
+buckets on `s3.amazonaws.com` and `storage.googleapis.com`. On any other host
+with several owners, one owner's registry can be swapped for another's unseen.
 `registry.npmjs.org`, `registry.yarnpkg.com` and `registry.npmmirror.com` all
 count as the public npm registry. What each lockfile records:
 
@@ -287,9 +300,10 @@ count as the public npm registry. What each lockfile records:
 | Yarn 2+, `pnpm-lock.yaml`, `bun.lock` | only tarball URLs that differ from the usual one | yes (Yarn 2+: between lockfiles with the same cache key) |
 | `requirements.txt` | `--index-url`, `--extra-index-url` and `--find-links` in the same file | `--hash` |
 | `Pipfile.lock`, `poetry.lock`, `Cargo.lock` | index URL | yes |
-| `uv.lock` | index URL, and the host of each archive | yes |
-| `composer.lock` | archive and repository URLs | the commit |
-| `packages.lock.json`, `Gemfile.lock` | no (gems from other servers are skipped with a warning) | yes (Bundler: with a `CHECKSUMS` section) |
+| `uv.lock` | index URL, and the host of each archive (with the owner on shared hosts) | yes |
+| `composer.lock` | archive, mirror and repository URLs | the commit |
+| `Gemfile.lock` | gem servers of the section | with a `CHECKSUMS` section |
+| `packages.lock.json` | no | yes |
 | `go.mod`, `gradle.lockfile` | no | no |
 
 ### Fixing vulnerabilities
@@ -385,7 +399,8 @@ jobs:
 
 The action compares the pull request with its base branch, posts the report as
 a comment (and updates its own comment on every push), and adds it to the
-job summary. If no lockfile changed, it stays quiet. A changed lockfile that
+job summary. If no lockfile changed, it stays quiet, unless the pull request
+edits `.depdelta.yml` in a way the report warns about. A changed lockfile that
 could not be read is reported.
 
 | Input | Default | Meaning |
@@ -484,9 +499,26 @@ Only package names and versions are sent to these services, never your code.
   system inspected, which a note in the report says.
 - A lockfile that is a symbolic link, or not a regular file, is refused. A pipe
   or `/dev/stdin` given as one of two files is read.
-- `requirements.txt` lines without an exact `==` pin cannot be checked and are
-  reported as skipped. Pin your dependencies, for example with `pip-compile`
-  or `uv pip compile`.
+- An entry that depdelta cannot make sense of is listed with the range or
+  source it has, named in a warning, and flagged `not-inspected` when it is new
+  or changed: a `requirements.txt` line without an exact `==` pin, an included
+  file whose name does not look like requirements, an npm version that is a
+  range, an unknown kind of source, a name with invisible characters. Pin your
+  Python dependencies, for example with `pip-compile` or `uv pip compile`.
+- A URL with a scheme depdelta does not know counts as outside the registry.
+- The digests in a lockfile are compared with those of the lockfile before, not
+  with what the registry publishes. A `uv.lock` in which a new version points
+  to a file of another release of the same project is not noticed.
+- The repository of a Packagist package is only compared with the one it had
+  before. For a package that is new to the lockfile, depdelta does not know
+  which repository is the right one.
+- Gems from servers other than rubygems.org are checked as the rubygems.org
+  gems of the same name, which may be wrong for private ones; a warning says
+  so.
+- A TOML lockfile (Poetry, uv, Cargo) nested over 1,000 levels deep cannot be
+  read, and fails like any lockfile that cannot. There is no other limit on
+  the size of a lockfile: a hostile one can make the run slow or use up its
+  memory, which ends it with an error, not with a pass.
 - Packages installed from git, URLs or local paths are listed and flagged
   `non-registry`, but their code is not downloaded or checked. Folders inside
   the repository (workspace members, Cargo path dependencies, local packages)
