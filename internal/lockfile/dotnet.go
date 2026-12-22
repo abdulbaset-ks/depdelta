@@ -26,7 +26,6 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 		return nil, nil, fmt.Errorf("not a NuGet packages.lock.json: no version or dependencies")
 	}
 	var pkgs []Package
-	skipped := 0
 	for _, deps := range lock.Dependencies {
 		for name, d := range deps {
 			if d.Type == "Project" {
@@ -34,7 +33,7 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 			}
 			// Direct, Transitive and CentralTransitive come from a feed.
 			if d.Resolved == "" || !looksLikeVersion(d.Resolved) {
-				skipped++
+				pkgs = append(pkgs, unreadable(name, d.Resolved, "no exact version", d.Type))
 				continue
 			}
 			// The lockfile says which packages the project references itself.
@@ -45,9 +44,5 @@ func parseNuGet(data []byte) ([]Package, []string, error) {
 			pkgs = append(pkgs, p)
 		}
 	}
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s without a resolved version", plural(skipped, "package")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }

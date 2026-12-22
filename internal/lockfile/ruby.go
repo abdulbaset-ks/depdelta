@@ -2,9 +2,6 @@ package lockfile
 
 import (
 	"fmt"
-	"net/url"
-	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -22,11 +19,10 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 	section := ""
 	inSpecs := false
 	known := false
-	revision := "" // of a GIT or PLUGIN SOURCE section
-	noRemote := 0
-	private := map[string]int{} // gems from other gem servers, by host
-	var remotes []string        // Bundler 1.x lists several in one GEM section
-	mixed := 0
+	revision := ""       // of a GIT or PLUGIN SOURCE section
+	var remotes []string // Bundler 1.x lists several in one GEM section
+	private := 0         // gems that come, or may come, from other gem servers
+	registries := registryCache{}
 	checksums := map[[2]string][]Digest{} // by gem name and version
 	for i, raw := range lines(data) {
 		if strings.TrimSpace(raw) == "" {
@@ -79,7 +75,7 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 		if section != "GEM" {
 			// From a git repository, a local path or a plugin source.
 			if len(remotes) == 0 {
-				noRemote++
+				pkgs = append(pkgs, unreadable(name, version, "a "+section+" section without a remote", ""))
 				continue
 			}
 			p := Package{Name: name}
@@ -92,35 +88,21 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 				// A plugin source on a gem server: the version tells
 				// one release from another.
 				p.Source, _ = sourceFor(remote)
-				p.Version = version
+				p.Version = version + " (" + p.Source + ")" // not the gem of that version
 			}
 			pkgs = append(pkgs, p)
 			continue
 		}
-		public, host := false, ""
+		p := Package{Name: name, Version: version}
+		other := false
 		for _, r := range remotes {
-			h, ok := rubygemsRemote(r)
-			public = public || ok
-			if !ok && host == "" {
-				host = h
-			}
+			p.Registries = union(p.Registries, registries.get(r))
+			other = other || !rubygemsHosts[SourceHost(p.Registries[len(p.Registries)-1])]
 		}
-		if len(remotes) == 0 {
-			public = true
+		if other {
+			private++
 		}
-		if !public {
-			// A private gem server: the same name on rubygems.org may be a
-			// different gem, so its advisories do not apply.
-			private[host]++
-			continue
-		}
-		if host != "" {
-			// One section lists rubygems.org and another server, so the
-			// lockfile does not say which one each gem comes from. Check it
-			// against rubygems.org, and say so.
-			mixed++
-		}
-		pkgs = append(pkgs, Package{Name: name, Version: version})
+		pkgs = append(pkgs, p)
 	}
 	if !known {
 		return nil, nil, fmt.Errorf("not a Gemfile.lock: no GEM, DEPENDENCIES or other Bundler section")
@@ -131,40 +113,15 @@ func parseGemfile(data []byte) ([]Package, []string, error) {
 		}
 	}
 	var warnings []string
-	if noRemote > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from a GIT, PATH or PLUGIN SOURCE section without a remote", plural(noRemote, "gem")))
-	}
-	if mixed > 0 {
-		warnings = append(warnings, fmt.Sprintf("%s come from a section that lists rubygems.org and other gem servers; they were checked as rubygems.org gems, which may be wrong for private ones", plural(mixed, "gem")))
-	}
-	hosts := make([]string, 0, len(private))
-	for h := range private {
-		hosts = append(hosts, h)
-	}
-	sort.Strings(hosts)
-	for _, h := range hosts {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from the gem server %s, which is not rubygems.org", plural(private[h], "gem"), h))
+	if private > 0 {
+		// The same name on rubygems.org may be a different gem.
+		warnings = append(warnings, fmt.Sprintf("%s from sections that list gem servers other than rubygems.org; checked as rubygems.org gems, which may be wrong for private ones", plural(private, "gem")))
 	}
 	return pkgs, warnings, nil
 }
 
-// rubygemsRemote reports whether a GEM section's remote is rubygems.org, and
-// otherwise names its host. A section without a remote counts as
-// rubygems.org.
-func rubygemsRemote(remote string) (host string, public bool) {
-	if remote == "" {
-		return "", true
-	}
-	u, err := url.Parse(remote)
-	if err != nil || u.Host == "" {
-		return strconv.QuoteToASCII(remote), false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "rubygems.org", "www.rubygems.org", "index.rubygems.org":
-		return "", true
-	}
-	return strconv.QuoteToASCII(u.Hostname()), false
-}
+// rubygemsHosts serve the public gems.
+var rubygemsHosts = map[string]bool{"rubygems.org": true, "www.rubygems.org": true, "index.rubygems.org": true}
 
 // parseGemSpec reads "name (version)". Gems built for one platform carry it
 // after the version, "nokogiri (1.16.0-x86_64-linux)"; RubyGems versions

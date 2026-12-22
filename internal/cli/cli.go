@@ -284,6 +284,7 @@ func run(ctx context.Context, o options, args []string, env Env) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	res.ReportUnreadable(in.inputs)
 	res.Notes = append(in.notes, res.Notes...)
 	res.Unread = in.unread
 	res.ConfigChanges = configNotes

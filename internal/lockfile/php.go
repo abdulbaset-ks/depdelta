@@ -1,30 +1,34 @@
 package lockfile
 
 import (
-	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 )
 
 // ---- composer.lock (PHP) ----
 
 type composerPkg struct {
-	Name    string   `json:"name"`
-	Version string   `json:"version"`
-	Type    string   `json:"type"`
-	License []string `json:"license"`
-	Source  *struct {
-		Type      string `json:"type"`
-		URL       string `json:"url"`
-		Reference string `json:"reference"`
-	} `json:"source"`
-	Dist *struct {
-		Type      string `json:"type"`
-		URL       string `json:"url"`
-		Reference string `json:"reference"`
-	} `json:"dist"`
+	Name    string        `json:"name"`
+	Version string        `json:"version"`
+	Type    string        `json:"type"`
+	License []string      `json:"license"`
+	Source  *composerFrom `json:"source"`
+	Dist    *composerFrom `json:"dist"`
 	// NotificationURL is where Composer reports installs. Only packages of
 	// Composer repositories (Packagist, Private Packagist, Satis) have it.
 	NotificationURL string `json:"notification-url"`
+}
+
+// composerFrom is where a package's repository or archive is.
+type composerFrom struct {
+	Type      string `json:"type"`
+	URL       string `json:"url"`
+	Reference string `json:"reference"`
+	// Mirrors are tried before the URL when preferred, and after it if not.
+	Mirrors []struct {
+		URL string `json:"url"`
+	} `json:"mirrors"`
 }
 
 func parseComposer(data []byte) ([]Package, []string, error) {
@@ -43,13 +47,8 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 	}
 	registries := registryCache{}
 	var pkgs []Package
-	skipped := 0
 	add := func(list []composerPkg, dev bool) {
 		for _, p := range list {
-			if p.Name == "" {
-				skipped++
-				continue
-			}
 			pkg := Package{
 				Name:    p.Name,
 				Version: p.Version,
@@ -66,24 +65,26 @@ func parseComposer(data []byte) ([]Package, []string, error) {
 				switch {
 				case ok:
 					pkg.Source, pkg.Version = source, version
+				case p.Type == "metapackage":
+					continue // only a list of requirements: nothing is installed
 				case !release:
-					skipped++
-					continue
+					pkg = unreadable(p.Name, p.Version, "neither a tagged release nor a source", "")
 				}
 			}
 			if pkg.Source == "" {
 				pkg.Registries, pkg.Digests = composerDownloads(p, registries)
+				for _, u := range []string{distURL(p), sourceURL(p)} {
+					if repo := repository(u); repo != "" {
+						pkg.Repositories = union(pkg.Repositories, []string{repo})
+					}
+				}
 			}
 			pkgs = append(pkgs, pkg)
 		}
 	}
 	add(lock.Packages, false)
 	add(lock.PackagesDev, true)
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s without a name, tagged release or source", plural(skipped, "package")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }
 
 // composerDownloads lists the hosts a release downloads from, as an archive
@@ -110,6 +111,13 @@ func composerDownloads(p composerPkg, cache registryCache) (registries []string,
 	}
 	if u := sourceURL(p); u != "" {
 		add(u, p.Source.Reference)
+	}
+	for _, from := range []*composerFrom{p.Dist, p.Source} {
+		if from != nil {
+			for _, m := range from.Mirrors {
+				add(m.URL, "")
+			}
+		}
 	}
 	return registries, digests
 }
@@ -150,6 +158,47 @@ var packagistHosts = map[string]bool{
 	"api.github.com": true, "github.com": true, "codeload.github.com": true,
 	"gitlab.com": true, "bitbucket.org": true, "api.bitbucket.org": true,
 	"codeberg.org": true, "packagist.org": true, "repo.packagist.org": true,
+}
+
+// composerVariable matches what Composer fills in, such as %prettyversion%.
+var composerVariable = regexp.MustCompile(`%[a-z]+%`)
+
+// repository names the repository that a git URL or an archive URL of a public
+// code host leads to, as https://host/owner/name in lower case. It returns ""
+// for other hosts, such as mirrors with a layout of their own.
+func repository(u string) string {
+	u = strings.ToLower(gitURL(normalRef(composerVariable.ReplaceAllString(u, "x"))))
+	host := SourceHost(u)
+	segs, ok := SourceSegments(u)
+	if !packagistHosts[host] || strings.HasSuffix(host, "packagist.org") {
+		return ""
+	}
+	switch {
+	case !ok:
+		// GitLab writes owner%2fname, and nothing else needs an encoded slash.
+		rest, found := strings.CutPrefix(u, "https://gitlab.com/api/v4/projects/")
+		id, _, _ := strings.Cut(rest, "/")
+		if !found || id == "" || strings.Contains(id, ".") {
+			return strings.TrimSuffix(cleanURL(u), "/")
+		}
+		segs = strings.Split(strings.ReplaceAll(id, "%2f", "/"), "/")
+	case host == "api.github.com" && len(segs) > 2 && segs[0] == "repos":
+		segs, host = segs[1:], "github.com"
+	case host == "api.bitbucket.org" && len(segs) > 3 && segs[1] == "repositories":
+		segs, host = segs[2:], "bitbucket.org" // /2.0/repositories/owner/name
+	case host == "codeberg.org" && len(segs) > 4 && segs[0] == "api":
+		segs = segs[3:] // /api/v1/repos/owner/name
+	}
+	host = strings.TrimPrefix(host, "codeload.")
+	if host == "gitlab.com" {
+		// The repository can be in a group of a group; "/-/" ends its path.
+		if i := slices.Index(segs, "-"); i >= 0 {
+			segs = segs[:i]
+		}
+	} else if len(segs) > 2 {
+		segs = segs[:2]
+	}
+	return "https://" + host + "/" + strings.Join(segs, "/")
 }
 
 func distURL(p composerPkg) string {

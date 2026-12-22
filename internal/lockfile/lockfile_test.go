@@ -150,8 +150,8 @@ func TestPython(t *testing.T) {
 		want     []string
 		warnings int
 	}{
-		{"requirements/new/requirements.txt", []string{"django@4.2.17", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 2},
-		{"requirements/old/requirements.txt", []string{"django@3.2.10", "pyyaml@5.3.1", "requests@2.25.0"}, 2},
+		{"requirements/new/requirements.txt", []string{"django@4.2.17", "flask@>=2.0", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 2},
+		{"requirements/old/requirements.txt", []string{"django@3.2.10", "flask@>=2.0", "pyyaml@5.3.1", "requests@2.25.0"}, 2},
 		{"pipfile/new/Pipfile.lock", []string{"jinja2@3.1.4", "pytest@8.3.3", "tool@git+https://github.com/example/tool.git#abc123", "urllib3@2.2.2"}, 0},
 		{"poetry/new/poetry.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3"}, 0},
 		{"uv/new/uv.lock", []string{"certifi@2026.11.20", "charset-normalizer@3.5.3", "idna@3.20", "idna@3.22", "jinja2@3.1.4", "markupsafe@3.0.4", "pyyaml@6.0.1", "requests@2.32.3", "urllib3@2.6.3", "urllib3@2.8.0"}, 0},
@@ -326,7 +326,7 @@ func TestToolAndTransitive(t *testing.T) {
 		{"pnpm-v6/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
 		{"pnpm-v5/pnpm-lock.yaml", ToolPnpm, jsDirect, 13},
 		{"pnpm-v12/pnpm-lock.yaml", ToolPnpm, jsDirect, 30},
-		{"requirements/new/requirements.txt", ToolPip, []string{"django@4.2.17", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 0},
+		{"requirements/new/requirements.txt", ToolPip, []string{"django@4.2.17", "flask@>=2.0", "mylib@https://example.com/mylib-1.0.tar.gz", "pyyaml@6.0.1", "requests@2.32.3", "zope-interface@6.1"}, 0},
 		{"pipfile/new/Pipfile.lock", ToolPipenv, []string{"jinja2@3.1.4", "pytest@8.3.3", "tool@git+https://github.com/example/tool.git#abc123", "urllib3@2.2.2"}, 0},
 		{"uv/new/uv.lock", ToolUv, []string{"jinja2@3.1.4", "pyyaml@6.0.1", "requests@2.32.3"}, 7},
 		{"gomod/new/go.mod", ToolGo, []string{"github.com/exact/name@v1.0.1", "github.com/gin-gonic/gin@v1.9.1", "golang.org/x/net@v0.33.0"}, 1},
@@ -377,7 +377,7 @@ func TestTransitiveDedupe(t *testing.T) {
 	}
 }
 
-func TestUnsafeNamesAreSkipped(t *testing.T) {
+func TestUnsafeNamesAreUnreadable(t *testing.T) {
 	data := []byte(`{"lockfileVersion": 3, "packages": {"": {},
 		"node_modules/good": {"version": "1.0.0"},
 		"node_modules/evil\u202egnp": {"version": "1.0.0"},
@@ -387,10 +387,16 @@ func TestUnsafeNamesAreSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lf.Packages) != 2 {
+	// They stay in the list, escaped, so that a change that adds one shows.
+	for _, want := range [][2]string{{`evil\u202egnp`, "1.0.0"}, {"fine", `2.0.0\x1b[2K`}} {
+		if p := find(lf, want[0], want[1]); p == nil || !strings.HasPrefix(p.Source, Unreadable) {
+			t.Errorf("%s: %+v", want[0], p)
+		}
+	}
+	if len(lf.Packages) != 4 {
 		t.Fatalf("packages: %+v", lf.Packages)
 	}
-	if len(lf.Warnings) != 2 || !strings.Contains(strings.Join(lf.Warnings, " "), `\u202e`) {
+	if len(lf.Warnings) != 1 || !strings.Contains(strings.Join(lf.Warnings, " "), `\u202e`) {
 		t.Errorf("warnings: %q", lf.Warnings)
 	}
 	for _, s := range []string{"a\x1b[31m", "a\nb", "a\u200bb", "a\ufeff"} {

@@ -30,13 +30,54 @@ var publicRegistries = map[Ecosystem]map[string]bool{
 	PyPI:      {"pypi.org": true, "files.pythonhosted.org": true, "pypi.python.org": true},
 	CratesIO:  {"index.crates.io": true, "static.crates.io": true, "crates.io": true},
 	Packagist: packagistHosts,
+	RubyGems:  rubygemsHosts,
 }
 
 // sharedHosts serve registries of many owners, so the host alone does not
-// say whose registry it is.
-var sharedHosts = map[string]bool{
-	"github.com": true, "raw.githubusercontent.com": true, "gitlab.com": true, "bitbucket.org": true,
-	"pkgs.dev.azure.com": true, "npm.cloudsmith.io": true, "dl.cloudsmith.io": true,
+// say whose registry it is. The value is which segments of the path name the
+// owner: after how many, and how many.
+var sharedHosts = map[string][2]int{
+	"github.com": {0, 1}, "raw.githubusercontent.com": {0, 1}, "gitlab.com": {0, 1}, "bitbucket.org": {0, 1},
+	"pkgs.dev.azure.com": {0, 1}, // /<organization>/...
+	"npm.cloudsmith.io":  {0, 2}, // /<owner>/<repository>
+	"dl.cloudsmith.io":   {1, 2}, // /public/<owner>/<repository> or /basic/...
+	"npm.fury.io":        {0, 1}, "pypi.fury.io": {0, 1}, "gem.fury.io": {0, 1},
+	"pypi.anaconda.org":       {0, 1},
+	"codeberg.org":            {2, 1}, // /api/packages/<owner>
+	"packagecloud.io":         {0, 2},
+	"www.myget.org":           {1, 1}, // /F/<feed>
+	"rubygems.pkg.github.com": {0, 1},
+	"repo.packagist.com":      {0, 1},
+	"storage.googleapis.com":  {0, 1}, // /<bucket>
+	"s3.amazonaws.com":        {0, 1},
+}
+
+// sharedOwner returns where in a path the owner of a registry on host is.
+func sharedOwner(host string) (at [2]int, shared bool) {
+	if strings.HasSuffix(host, ".pkg.dev") {
+		return [2]int{0, 1}, true // /<project>
+	}
+	at, shared = sharedHosts[host]
+	return at, shared
+}
+
+// registryOwner cuts a URL down to what says whose registry it is on: the
+// host, and on a shared host the part of the path that names the owner.
+func registryOwner(u string) string {
+	host := SourceHost(u)
+	if host == "" {
+		return registryURL(u)
+	}
+	at, shared := sharedOwner(host)
+	if !shared {
+		return "https://" + host
+	}
+	segs := strings.Split(SourcePath(u), "/")
+	if host == "gitlab.com" && len(segs) > 3 && segs[0] == "api" {
+		at = [2]int{2, 2} // /api/v4/projects/<id>
+	}
+	from := min(at[0], len(segs))
+	return "https://" + host + "/" + strings.Join(segs[from:min(from+at[1], len(segs))], "/")
 }
 
 // RegistryKey identifies who runs a registry, for comparing two of a
@@ -44,10 +85,11 @@ var sharedHosts = map[string]bool{
 // that many owners share.
 func RegistryKey(eco Ecosystem, registry string) string {
 	host := SourceHost(registry)
+	_, shared := sharedOwner(host)
 	switch {
 	case publicRegistries[eco][host], eco == CratesIO && registry == "https://github.com/rust-lang/crates.io-index":
 		return PublicRegistry
-	case host == "", sharedHosts[host], strings.HasSuffix(host, ".pkg.dev"):
+	case host == "", shared:
 		return registry
 	}
 	return host
@@ -57,8 +99,9 @@ func RegistryKey(eco Ecosystem, registry string) string {
 // credentials. A registry can also be a folder.
 func registryURL(raw string) string {
 	raw = strings.TrimPrefix(strings.TrimPrefix(raw, "registry+"), "sparse+")
+	raw = normalRef(raw)
 	if !strings.Contains(raw, "://") {
-		s, _ := localSource(raw)
+		s, _ := sourceFor(raw)
 		return escapeUnsafe(s)
 	}
 	return escapeUnsafe(strings.TrimRight(cleanURL(raw), "/"))

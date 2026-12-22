@@ -58,7 +58,6 @@ func parseBun(data []byte) ([]Package, []string, error) {
 	}
 	required := bunRequired(lock.Packages)
 	var pkgs []Package
-	skipped := 0
 	for key, entry := range lock.Packages {
 		var spec string
 		if len(entry) == 0 || json.Unmarshal(entry[0], &spec) != nil {
@@ -69,6 +68,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		if !ok || version == "" {
 			return nil, nil, errors.New("cannot read name and version of a package entry")
 		}
+		version = normalRef(version)
 		p := Package{Name: name, Version: version, Transitive: direct != nil && !direct[key]}
 		switch {
 		case looksLikeVersion(version):
@@ -86,11 +86,8 @@ func parseBun(data []byte) ([]Package, []string, error) {
 			}
 			p.Source, p.Version, registry = npmResolved(name, version, tarball, false)
 			p.Registries, p.Digests = npmRegistries(registry), npmDigests(p.Source, integrity)
-		case strings.HasPrefix(version, "workspace:"):
+		case hasAnyPrefix(version, "workspace:", "root:"):
 			continue // a workspace member: the project's own code
-		case strings.HasPrefix(version, "link:"):
-			dir := strings.TrimPrefix(version, "link:")
-			p.Source, p.Version = "path:"+dir, "path:"+dir
 		case isGitRef(version):
 			// The last element is the resolved id: "<owner>-<repo>-<short
 			// commit>" for github:, the commit for git URLs.
@@ -99,11 +96,8 @@ func parseBun(data []byte) ([]Package, []string, error) {
 				ref = commit
 			}
 			p.Source, p.Version = gitSource(repo, ref)
-		case strings.HasPrefix(version, "file:"), strings.HasPrefix(version, "http://"), strings.HasPrefix(version, "https://"):
-			p.Source, p.Version = sourceFor(version)
 		default:
-			skipped++
-			continue
+			p.Source, p.Version = npmRef(version)
 		}
 		// bun.lock has no dev marker. A top-level install is dev-only when
 		// workspaces list it only under devDependencies and no package
@@ -112,11 +106,7 @@ func parseBun(data []byte) ([]Package, []string, error) {
 		p.Dev = devDirect[key] && !runtimeDirect[key] && !required[key]
 		pkgs = append(pkgs, p)
 	}
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s that could not be read", plural(skipped, "entry")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }
 
 // bunRequired returns every name some package entry depends on, from the

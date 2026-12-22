@@ -2,13 +2,14 @@ package lockfile
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
-	"sort"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -57,7 +58,6 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 		return nil, nil, invalid("package-lock JSON", data, err)
 	}
 	var pkgs []Package
-	skipped := 0
 	if len(lock.Packages) > 0 {
 		// lockfileVersion 2 and 3: flat "packages" map keyed by install path.
 		direct := npmDirect(lock.Packages)
@@ -84,7 +84,8 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 				Dev:           p.Dev,
 			}
 			if p.Link && p.Resolved == "" {
-				continue // a link that does not say where to
+				pkgs = append(pkgs, unreadable(name, "", "a link that does not say where to", "link"))
+				continue
 			}
 			if p.Link {
 				// A symbolic link to a folder: a workspace member or a
@@ -95,12 +96,8 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 				continue
 			}
 			var registry string
-			pkg.Source, pkg.Version, registry = npmResolved(name, p.Version, p.Resolved, asked[installName])
+			pkg.Source, pkg.Version, registry = npmResolved(name, npmVersion(p.Version), p.Resolved, asked[installName])
 			pkg.Registries, pkg.Digests = npmRegistries(registry), npmDigests(pkg.Source, p.Integrity)
-			if pkg.Source == "" && (p.Version == "" || !looksLikeVersion(p.Version)) {
-				skipped++
-				continue
-			}
 			pkgs = append(pkgs, pkg)
 		}
 	} else {
@@ -108,7 +105,7 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 		var walk func(map[string]npmDepV1)
 		walk = func(deps map[string]npmDepV1) {
 			for name, d := range deps {
-				n, v := name, d.Version
+				n, v := name, npmVersion(d.Version)
 				if rest, ok := strings.CutPrefix(v, "npm:"); ok {
 					if at := strings.LastIndex(rest, "@"); at > 0 {
 						n, v = rest[:at], rest[at+1:]
@@ -128,22 +125,18 @@ func parseNpm(data []byte) ([]Package, []string, error) {
 					// v1 writes the git URL, tarball URL or file: path
 					// as the version.
 					p := Package{Name: n, Dev: d.Dev}
-					p.Source, p.Version = sourceFor(v)
+					p.Source, p.Version = npmRef(v)
 					p.Digests = npmDigests(p.Source, d.Integrity)
 					pkgs = append(pkgs, p)
 				default:
-					skipped++
+					pkgs = append(pkgs, Package{Name: n, Dev: d.Dev})
 				}
 				walk(d.Dependencies)
 			}
 		}
 		walk(lock.Dependencies)
 	}
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s without a version", plural(skipped, "package")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }
 
 // npmDigests reads an entry's integrity. That of a git dependency is left
@@ -211,6 +204,23 @@ func npmLicense(raw json.RawMessage) string {
 	return ""
 }
 
+// npmVersion writes a version as npm reads it, without the spaces, "=" and
+// "v" that may come first.
+func npmVersion(v string) string {
+	if v == "" || '0' <= v[0] && v[0] <= '9' && v[len(v)-1] > ' ' {
+		return v
+	}
+	t := strings.TrimSpace(v)
+	if bare := strings.TrimLeft(t, "=v \t"); startsWithDigit(bare) {
+		return bare
+	}
+	return t
+}
+
+// npmExact matches a complete version. "1.x" is a range, for which npm would
+// look up some version that is not in the lockfile.
+var npmExact = regexp.MustCompile(`^\d+\.\d+\.\d+(?:[-+][\w.+-]*)?$`)
+
 // looksLikeVersion reports whether v starts like a registry version number
 // rather than a git URL, tarball URL or file path.
 func looksLikeVersion(v string) bool {
@@ -249,112 +259,78 @@ func splitNpmSpec(spec string) (name, rng string, ok bool) {
 	return spec[:at+1], spec[at+2:], true
 }
 
-// yarnClassicEntry is one block of a Yarn 1 lockfile.
-type yarnClassicEntry struct {
-	name, rng, version, resolved, integrity string
-}
-
 func parseYarnClassic(data []byte) ([]Package, []string, error) {
-	var pkgs []Package
-	var cur *yarnClassicEntry
-	skipped := 0
-	flush := func() {
-		if cur == nil {
-			return
-		}
-		if p, ok := cur.pkg(); ok {
-			pkgs = append(pkgs, p)
-		} else {
-			skipped++
-		}
-		cur = nil
+	entries, err := parseYarnEntries(string(data))
+	if err != nil {
+		return nil, nil, err
 	}
-	for i, raw := range lines(data) {
-		if strings.TrimSpace(raw) == "" || strings.HasPrefix(raw, "#") {
-			continue
+	pkgs := make([]Package, 0, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if e.resolution != "" {
+			return nil, nil, errors.New("entries of Yarn 1 and of a newer Yarn in one file")
 		}
-		if !strings.HasPrefix(raw, " ") {
-			flush()
-			if !strings.HasSuffix(raw, ":") {
-				return nil, nil, fmt.Errorf("line %d: unexpected content", i+1)
-			}
-			first := strings.SplitN(strings.TrimSuffix(raw, ":"), ",", 2)[0]
-			first = strings.Trim(strings.TrimSpace(first), `"`)
-			n, rng, ok := splitNpmSpec(first)
-			if !ok {
-				return nil, nil, fmt.Errorf("line %d: cannot read package name", i+1)
-			}
-			if real, ok := strings.CutPrefix(rng, "npm:"); ok {
-				// alias: "alias@npm:real@^1"
-				if rn, rr, ok := splitNpmSpec(real); ok && strings.Contains(real[1:], "@") {
-					n, rng = rn, rr
-				}
-			}
-			cur = &yarnClassicEntry{name: n, rng: rng}
-			continue
-		}
-		t := strings.TrimSpace(raw)
-		if cur == nil || !strings.HasPrefix(raw, "  ") || strings.HasPrefix(raw, "   ") {
-			continue
-		}
-		if v, ok := strings.CutPrefix(t, "version "); ok {
-			cur.version = strings.Trim(strings.TrimSpace(v), `"`)
-		} else if v, ok := strings.CutPrefix(t, "resolved "); ok {
-			cur.resolved = strings.Trim(strings.TrimSpace(v), `"`)
-		} else if v, ok := strings.CutPrefix(t, "integrity "); ok {
-			cur.integrity = strings.Trim(strings.TrimSpace(v), `"`)
+		for _, a := range e.asked() {
+			pkgs = append(pkgs, e.pkg(a[0], a[1]))
 		}
 	}
-	flush()
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s without a version", plural(skipped, "entry")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }
 
-// pkg turns a Yarn 1 entry into a package. The range in the entry's key is
-// what package.json asked for; it shows git, URL and path dependencies even
-// when "resolved" looks like a registry tarball.
-func (e *yarnClassicEntry) pkg() (Package, bool) {
-	if e.name == "" || e.version == "" {
-		return Package{}, false
-	}
-	p := Package{Name: e.name, Version: e.version}
-	switch {
-	case hasAnyPrefix(e.rng, "file:", "link:", "portal:", "workspace:"):
-		ref := e.rng
-		for _, prefix := range []string{"link:", "portal:", "workspace:"} {
-			if rest, ok := strings.CutPrefix(ref, prefix); ok {
-				ref = "path:" + rest // always a folder
+// asked returns the package names an entry stands for, nearly always one,
+// each with the range package.json asked for. Of several, one that is not a
+// version range wins.
+func (e *yarnClassicEntry) asked() [][2]string {
+	var out [][2]string
+next:
+	for _, pattern := range e.patterns {
+		name, rng, _ := splitNpmSpec(pattern)
+		if real, ok := strings.CutPrefix(rng, "npm:"); ok {
+			// alias: "alias@npm:real@^1"
+			if rn, rr, ok := splitNpmSpec(real); ok && strings.Contains(real[1:], "@") {
+				name, rng = rn, rr
 			}
 		}
-		if rest, ok := strings.CutPrefix(ref, "path:"); ok {
-			p.Source, p.Version = "path:"+rest, "path:"+rest
-		} else {
-			p.Source, p.Version = localSource(ref)
+		for i := range out {
+			if out[i][0] == name {
+				if !nonRegistrySpec(out[i][1]) && nonRegistrySpec(rng) {
+					out[i][1] = rng
+				}
+				continue next
+			}
 		}
-	default:
-		var registry string
-		p.Source, p.Version, registry = npmResolved(e.name, e.version, e.resolved, nonRegistrySpec(e.rng))
-		p.Registries, p.Digests = npmRegistries(registry), npmDigests(p.Source, e.integrity)
-		if _, sum, _ := strings.Cut(e.resolved, "#"); len(sum) == 40 && !strings.HasPrefix(p.Source, "git+") {
-			p.Digests = append(p.Digests, Digest{Algo: "sha1", Value: sum})
-		}
-		if p.Source == "" && !looksLikeVersion(e.version) {
-			return Package{}, false
-		}
-		if p.Source == "" && e.resolved == "" && nonRegistrySpec(e.rng) {
-			p.Source, p.Version = sourceFor(e.rng)
-		}
+		out = append(out, [2]string{name, rng})
 	}
-	return p, true
+	return out
+}
+
+// pkg turns a Yarn 1 entry into a package. The range is what package.json
+// asked for; it shows git, URL and path dependencies even when "resolved"
+// looks like a registry tarball.
+func (e *yarnClassicEntry) pkg(name, rng string) Package {
+	p := Package{Name: name, Version: npmVersion(e.version)}
+	if hasAnyPrefix(rng, "file:", "link:", "portal:", "workspace:") {
+		p.Source, p.Version = sourceFor(rng)
+		return p
+	}
+	var registry string
+	p.Source, p.Version, registry = npmResolved(name, p.Version, e.resolved, nonRegistrySpec(rng))
+	p.Registries, p.Digests = npmRegistries(registry), npmDigests(p.Source, e.integrity)
+	if _, sum, _ := strings.Cut(e.resolved, "#"); len(sum) == 40 && !strings.HasPrefix(p.Source, "git+") {
+		p.Digests = append(p.Digests, Digest{Algo: "sha1", Value: sum})
+	}
+	if p.Source == "" && e.resolved == "" && nonRegistrySpec(rng) {
+		p.Source, p.Version = npmRef(rng)
+	}
+	return p
 }
 
 type yarnBerryEntry struct {
 	Version    string `yaml:"version"`
 	Resolution string `yaml:"resolution"`
 	Checksum   string `yaml:"checksum"`
+	// Resolved is what Yarn 1 writes. A newer Yarn does not read it.
+	Resolved yaml.Node `yaml:"resolved"`
 	// Workspace entries list the project's direct dependencies.
 	Dependencies         map[string]string `yaml:"dependencies"`
 	DevDependencies      map[string]string `yaml:"devDependencies"`
@@ -371,7 +347,6 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 	var direct map[string]bool
 	var wsDeps [][2]string          // workspace dependencies: name, range
 	resolved := map[string]string{} // descriptor -> name@version
-	skipped := 0
 	var metadata struct {
 		CacheKey string `yaml:"cacheKey"`
 	}
@@ -386,53 +361,36 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		if err := node.Decode(&e); err != nil {
 			return nil, nil, fmt.Errorf("invalid yarn.lock: an entry has the wrong shape%s", atLine(data, err))
 		}
-		i := strings.Index(e.Resolution, "@npm:")
-		if i <= 0 {
-			if strings.Contains(e.Resolution, "@workspace:") {
-				if direct == nil {
-					direct = map[string]bool{}
+		if !e.Resolved.IsZero() {
+			return nil, nil, errors.New("invalid yarn.lock: entries of Yarn 1 and of a newer Yarn in one file")
+		}
+		name, ref, _ := splitNpmSpec(e.Resolution)
+		if strings.HasPrefix(ref, "workspace:") {
+			if direct == nil {
+				direct = map[string]bool{}
+			}
+			for _, deps := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
+				for name, rng := range deps {
+					wsDeps = append(wsDeps, [2]string{name, rng})
 				}
-				for _, deps := range []map[string]string{e.Dependencies, e.DevDependencies, e.OptionalDependencies, e.PeerDependencies} {
-					for name, rng := range deps {
-						wsDeps = append(wsDeps, [2]string{name, rng})
-					}
-				}
-			} else if p, ok := yarnBerrySource(e.Resolution); ok {
-				if !hasAnyPrefix(p.Source, "git+", "path:") {
-					p.Digests = yarnBerryDigests(e.Checksum, metadata.CacheKey)
-				}
-				pkgs = append(pkgs, p)
-				for _, d := range strings.Split(key, ",") {
-					resolved[strings.Trim(strings.TrimSpace(d), `"`)] = p.Name + "@" + p.Version
-				}
-			} else {
-				skipped++ // patch: or exec:
 			}
 			continue
 		}
-		name := e.Resolution[:i]
-		// "1.0.0::__archiveUrl=<encoded URL>" when the registry serves the
-		// tarball from an unusual place. Yarn downloads from that URL.
-		version, params, _ := strings.Cut(e.Resolution[i+len("@npm:"):], "::")
-		if version == "" {
-			version = e.Version
+		p, err := yarnBerryPackage(name, ref, 0)
+		if err != nil {
+			return nil, nil, err
 		}
-		p := Package{Name: name, Version: version, Digests: yarnBerryDigests(e.Checksum, metadata.CacheKey)}
-		if params != "" {
-			q, err := url.ParseQuery(params)
-			if err != nil {
-				return nil, nil, errors.New("a resolution has parameters that cannot be read")
-			}
-			var registry string
-			p.Source, p.Version, registry = npmResolved(name, version, q.Get("__archiveUrl"), false)
-			p.Registries = npmRegistries(registry)
+		if e.Resolution == "" {
+			p = unreadable("", "", "an entry without a resolution", key)
 		}
-		version = p.Version
+		if !hasAnyPrefix(p.Source, "git+", "path:", Unreadable) && !strings.HasPrefix(ref, "patch:") {
+			p.Digests = yarnBerryDigests(e.Checksum, metadata.CacheKey)
+		}
 		pkgs = append(pkgs, p)
 		// The key lists the descriptors this resolution satisfies:
 		// "foo@npm:^1.0.0, foo@npm:^1.2.0".
 		for _, d := range strings.Split(key, ",") {
-			resolved[strings.Trim(strings.TrimSpace(d), `"`)] = name + "@" + version
+			resolved[strings.Trim(strings.TrimSpace(d), `"`)] = p.Name + "@" + p.Version
 		}
 	}
 	// A workspace dependency is direct in the version its descriptor
@@ -450,11 +408,7 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		}
 	}
 	markTransitive(pkgs, direct)
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s built from a patch or a script (patch:, exec:)", plural(skipped, "entry")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }
 
 // yarnBerryDigests reads a checksum, "10c0/<hex>" or just "<hex>". It is the
@@ -470,31 +424,56 @@ func yarnBerryDigests(checksum, cacheKey string) []Digest {
 	return []Digest{{Algo: "yarn:" + cacheKey, Value: checksum}}
 }
 
-// yarnBerrySource reads a Yarn 2+ resolution that is not from the
-// registry: "name@https://github.com/x/y.git#commit=<sha>",
-// "name@https://host/x.tgz", "name@file:x.tgz::locator=...",
-// "name@link:../x::locator=..." or "name@portal:../x::locator=...".
-// Patches of registry packages and exec: builds are not read.
-func yarnBerrySource(resolution string) (Package, bool) {
-	name, ref, ok := splitNpmSpec(resolution)
-	if !ok || name == "" || ref == "" {
-		return Package{}, false
-	}
+// maxYarnPatches is how many patches of a patch are followed.
+const maxYarnPatches = 10
+
+// yarnBerryPackage reads the parts of a Yarn 2+ resolution: "npm:1.0.0", or
+// for a package that is not from the registry
+// "https://github.com/x/y.git#commit=<sha>", "https://host/x.tgz",
+// "file:x.tgz::locator=...", "link:../x::locator=..." or
+// "portal:../x::locator=...". "patch:x@npm%3A1.0.0#<patch file>" is package x
+// with a patch from the repository applied, and is reported as x.
+func yarnBerryPackage(name, ref string, patches int) (Package, error) {
 	ref, params, _ := strings.Cut(ref, "::") // ::locator=root%40workspace%3A.
 	p := Package{Name: name}
-	switch {
-	case hasAnyPrefix(ref, "link:", "portal:"):
+	switch refScheme(ref) {
+	case "npm":
+		p.Version = ref[len("npm:"):]
+		if params != "" {
+			// "1.0.0::__archiveUrl=<encoded URL>" when the registry serves the
+			// tarball from an unusual place. Yarn downloads from that URL.
+			q, err := url.ParseQuery(params)
+			if err != nil {
+				return p, errors.New("a resolution has parameters that cannot be read")
+			}
+			var registry string
+			p.Source, p.Version, registry = npmResolved(name, p.Version, q.Get("__archiveUrl"), false)
+			p.Registries = npmRegistries(registry)
+		}
+	case "patch":
+		inner, _, _ := strings.Cut(ref[len("patch:"):], "#")
+		inner, err := url.PathUnescape(inner)
+		n, r, _ := splitNpmSpec(inner)
+		if err != nil || r == "" || patches == maxYarnPatches {
+			return unreadable(name, "", "a patch of something depdelta cannot read", ref), nil
+		}
+		return yarnBerryPackage(n, r, patches+1)
+	case "exec":
+		return unreadable(name, "", "built by a script (exec:)", ref), nil
+	case "link", "portal":
 		_, dir, _ := strings.Cut(ref, ":")
-		dir = yarnWorkspacePath(params, dir)
-		p.Source, p.Version = "path:"+dir, "path:"+dir
-	case strings.HasPrefix(ref, "file:"):
-		p.Source, p.Version = sourceFor("file:" + yarnWorkspacePath(params, strings.TrimPrefix(ref, "file:")))
-	case isGitRef(ref), hasAnyPrefix(ref, "http://", "https://"):
-		p.Source, p.Version = sourceFor(ref)
+		p.Source, p.Version = sourceFor("link:" + yarnWorkspacePath(params, dir))
+	case "file":
+		p.Source, p.Version = sourceFor("file:" + yarnWorkspacePath(params, ref[len("file:"):]))
+	case "":
+		if !isGitRef(ref) {
+			return unreadable(name, "", "a source depdelta does not know", ref), nil
+		}
+		fallthrough
 	default:
-		return Package{}, false
+		p.Source, p.Version = sourceFor(ref)
 	}
-	return p, true
+	return p, nil
 }
 
 // yarnWorkspacePath makes a relative link:, portal: or file: path, which
@@ -523,22 +502,30 @@ func yarnWorkspacePath(params, p string) string {
 // pnpmEntry is one package of a pnpm lockfile. Registry packages have only
 // an integrity hash as their resolution; others say where they come from.
 type pnpmEntry struct {
-	Name       string `yaml:"name"`
-	Version    string `yaml:"version"`
-	Resolution struct {
-		Integrity string `yaml:"integrity"`
-		Tarball   string `yaml:"tarball"`
-		Type      string `yaml:"type"` // git or directory
-		Repo      string `yaml:"repo"`
-		Commit    string `yaml:"commit"`
-		Directory string `yaml:"directory"`
-	} `yaml:"resolution"`
+	Name       string         `yaml:"name"`
+	Version    string         `yaml:"version"`
+	Resolution pnpmResolution `yaml:"resolution"`
 	// Dev (v5, v6) is true when only devDependencies need the package,
 	// false when only the rest does, and absent when both do.
 	Dev *bool `yaml:"dev"`
 }
 
+type pnpmResolution struct {
+	Integrity string `yaml:"integrity"`
+	Tarball   string `yaml:"tarball"`
+	Type      string `yaml:"type"` // git, directory, binary, variations
+	Repo      string `yaml:"repo"`
+	Commit    string `yaml:"commit"`
+	Directory string `yaml:"directory"`
+	// A runtime (node@runtime:22.0.0) is an archive for each platform.
+	URL      string `yaml:"url"`
+	Variants []struct {
+		Resolution pnpmResolution `yaml:"resolution"`
+	} `yaml:"variants"`
+}
+
 type pnpmLock struct {
+	Version  any                  `yaml:"lockfileVersion"` // 5.4, or "9.0"
 	Packages map[string]pnpmEntry `yaml:"packages"`
 	// Snapshots (v9) hold each installed package's own dependencies, the
 	// graph that tells which packages only development needs.
@@ -629,12 +616,15 @@ func pnpmDirectKey(name string, node yaml.Node) string {
 
 // pnpmID is "name@version" for a package entry, or "" when it is not
 // installed from the registry.
-func pnpmID(key string, e pnpmEntry) string {
-	if p, ok := pnpmPackage(key, e); ok && p.Source == "" {
+func pnpmID(key string, e pnpmEntry, v9 bool) string {
+	if p := pnpmPackage(key, e, v9); p.Source == "" {
 		return p.Name + "@" + p.Version
 	}
 	return ""
 }
+
+// v9 reports whether the document has the layout of pnpm 9 and later.
+func (l *pnpmLock) v9() bool { return strings.HasPrefix(fmt.Sprint(l.Version), "9") }
 
 // scopes sorts one pnpm document's packages into those only development
 // needs (dev) and those something else needs (runtime), by "name@version".
@@ -645,7 +635,7 @@ func (l *pnpmLock) scopes() (dev, runtime map[string]bool) {
 	if l.Snapshots == nil {
 		// v5 and v6 record it on each package.
 		for k, e := range l.Packages {
-			if id := pnpmID(k, e); id != "" {
+			if id := pnpmID(k, e, l.v9()); id != "" {
 				if e.Dev != nil && *e.Dev {
 					dev[id] = true
 				} else {
@@ -689,7 +679,7 @@ func (l *pnpmLock) scopes() (dev, runtime map[string]bool) {
 		// A runtime dependency the walk cannot follow could lead anywhere,
 		// so nothing can be called dev-only.
 		for k, e := range l.Packages {
-			if id := pnpmID(k, e); id != "" {
+			if id := pnpmID(k, e, l.v9()); id != "" {
 				runtime[id] = true
 			}
 		}
@@ -769,7 +759,7 @@ func pnpmAlias(ver string) (name, ref string, ok bool) {
 func parsePnpm(data []byte) ([]Package, []string, error) {
 	// pnpm 11+ writes two YAML documents: one locking pnpm itself, then the
 	// project's lockfile. Read them all.
-	all := map[string]pnpmEntry{}
+	var pkgs []Package
 	var direct map[string]bool
 	dev, runtime := map[string]bool{}, map[string]bool{}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
@@ -783,7 +773,11 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 			return nil, nil, invalid("pnpm-lock.yaml", data, err)
 		}
 		for k, e := range lock.Packages {
-			all[k] = e
+			if urls := e.Resolution.archives(); len(urls) > 0 {
+				pkgs = append(pkgs, pnpmRuntime(k, e, urls)...)
+			} else {
+				pkgs = append(pkgs, pnpmPackage(k, e, lock.v9()))
+			}
 		}
 		direct = lock.addDirect(direct)
 		d, r := lock.scopes()
@@ -794,45 +788,67 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 			runtime[id] = true
 		}
 	}
-	keys := make([]string, 0, len(all))
-	for k := range all {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var pkgs []Package
-	skipped := 0
-	for _, k := range keys {
-		p, ok := pnpmPackage(k, all[k])
-		if !ok {
-			skipped++
-			continue
-		}
+	for i, p := range pkgs {
 		if p.Source == "" {
 			id := p.Name + "@" + p.Version
-			p.Dev = dev[id] && !runtime[id]
+			pkgs[i].Dev = dev[id] && !runtime[id]
 		}
-		pkgs = append(pkgs, p)
 	}
 	markTransitive(pkgs, direct)
-	var warnings []string
-	if skipped > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s whose name or version could not be read", plural(skipped, "entry")))
+	return pkgs, nil, nil
+}
+
+// archives lists the downloads of a runtime or another binary.
+func (r pnpmResolution) archives() []pnpmResolution {
+	var out []pnpmResolution
+	if r.URL != "" {
+		out = append(out, r)
 	}
-	return pkgs, warnings, nil
+	for _, v := range r.Variants {
+		v.Resolution.URL = cmp.Or(v.Resolution.URL, v.Resolution.Tarball, v.Resolution.Repo, "unknown:variant")
+		out = append(out, v.Resolution)
+	}
+	return out
+}
+
+// pnpmRuntime makes a package for each place a binary downloads from. Its
+// archives for different platforms are normally in one folder.
+func pnpmRuntime(key string, e pnpmEntry, archives []pnpmResolution) []Package {
+	name, ref, _ := splitNpmSpec(strings.TrimPrefix(key, "/"))
+	byFolder := map[string]*Package{}
+	for _, a := range archives {
+		source, _ := urlSource(a.URL)
+		folder := source[:strings.LastIndex(source, "/")+1]
+		p := byFolder[folder]
+		if p == nil {
+			p = &Package{Name: name, Version: ref + " (" + folder + ")", Source: source}
+			byFolder[folder] = p
+		}
+		p.Source = min(p.Source, source)
+		p.Digests = union(p.Digests, parseSRI(a.Integrity))
+	}
+	out := make([]Package, 0, len(byFolder))
+	for _, p := range byFolder {
+		out = append(out, *p)
+	}
+	return out
 }
 
 // pnpmPackage reads one entry of a pnpm lockfile. A git, directory or
 // tarball resolution makes it a non-registry package; so does a key whose
 // version part is a URL or path (v9: "foo@https://host/foo.tgz",
 // "foo@file:../foo").
-func pnpmPackage(key string, e pnpmEntry) (Package, bool) {
+func pnpmPackage(key string, e pnpmEntry, v9 bool) Package {
 	name, version := parsePnpmKey(key)
 	// specAsked is true when package.json asked for a URL or path. In v9
 	// the key's version part says so; v5 and v6 write the package's own
 	// name and version in the entry, with a key that is not name@version
 	// ("@evil.example/foo/-/foo-1.0.0.tgz") when the manifest asked for a URL.
 	specAsked := name == "" || !looksLikeVersion(version)
-	if e.Name != "" && e.Version != "" {
+	// Without a tarball URL pnpm downloads what the key names, and pnpm 9
+	// takes the name from the key in any case.
+	byKey := !specAsked && (v9 || e.Resolution.Tarball == "")
+	if e.Name != "" && e.Version != "" && !byKey {
 		specAsked = specAsked || name != e.Name || version != e.Version
 		name, version = e.Name, e.Version
 	}
@@ -847,32 +863,42 @@ func pnpmPackage(key string, e pnpmEntry) (Package, bool) {
 		}
 	}
 	if name == "" {
-		return Package{}, false
+		return unreadable("", "", "the entry does not say what it is", key)
 	}
 	r := e.Resolution
 	p := Package{Name: name, Version: version}
 	switch {
+	case r.Type != "" && r.Type != "git" && r.Type != "directory":
+		return unreadable(name, version, "a kind of source depdelta does not know", key)
 	case r.Type == "git":
 		p.Source, p.Version = gitSource(r.Repo, r.Commit)
 	case r.Type == "directory":
 		p.Source, p.Version = "path:"+r.Directory, "path:"+r.Directory
 	case r.Tarball != "":
 		var registry string
-		p.Source, p.Version, registry = npmResolved(name, version, r.Tarball, specAsked)
-		p.Registries = npmRegistries(registry)
-		if p.Source == "" && !looksLikeVersion(version) {
-			return Package{}, false
+		tarball := normalRef(r.Tarball)
+		relative := refScheme(tarball) == ""
+		if relative {
+			// pnpm resolves it against the registry it is set up with, as in a
+			// web page: "//host/x" is another host.
+			tarball = strings.ReplaceAll(tarball, `\`, "/")
+			if strings.HasPrefix(tarball, "//") {
+				tarball = normalRef("https:" + tarball)
+			} else {
+				tarball = npmRegistryURL + "/" + strings.TrimPrefix(tarball, "/")
+			}
+		}
+		p.Source, p.Version, registry = npmResolved(name, version, tarball, specAsked)
+		if !relative {
+			p.Registries = npmRegistries(registry)
 		}
 	case !looksLikeVersion(version):
 		// A key such as "foo@file:../foo" without a resolution saying more.
 		_, ref, _ := splitNpmSpec(strings.TrimPrefix(key, "/"))
-		if ref == "" || looksLikeVersion(ref) {
-			return Package{}, false
-		}
-		p.Source, p.Version = sourceFor(ref)
+		p.Source, p.Version = npmRef(ref)
 	}
 	p.Digests = npmDigests(p.Source, r.Integrity)
-	return p, true
+	return p
 }
 
 // parsePnpmKey reads a package key in any pnpm lockfile version:

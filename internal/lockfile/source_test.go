@@ -87,7 +87,6 @@ func TestNonRegistrySources(t *testing.T) {
 				"subfar": "path:../subfar | path:../subfar",
 				"vend":   "file:packages/sub/vendor/vend-1.0.0.tgz | file:packages/sub/vendor/vend-1.0.0.tgz",
 			},
-			warnings: []string{"skipped 1 entry built from a patch or a script (patch:, exec:)"},
 		},
 		{
 			file: "sources/pnpm/pnpm-lock.yaml",
@@ -128,8 +127,10 @@ func TestNonRegistrySources(t *testing.T) {
 				"bare-pkg":       "https://example.com/dist/bare_pkg-3.1-py3-none-any.whl | https://example.com/dist/bare_pkg-3.1-py3-none-any.whl",
 				"no-name-here":   "https://example.com/no-name-here | https://example.com/no-name-here",
 				"outside-lib":    "path:../outside-lib | path:../outside-lib",
+
+				"--requirement other.txt": "other.txt | unreadable:an included file that depdelta does not recognize as requirements by its name",
 			},
-			warnings: []string{"skipped 1 line (includes, or references without a package name)"},
+			warnings: []string{"could not check 1 entry (--requirement other.txt): an included file that depdelta does not recognize as requirements by its name"},
 		},
 		{
 			file: "sources/pipfile/Pipfile.lock",

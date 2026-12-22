@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/abdulbaset-ks/depdelta/internal/lockfile"
 	"github.com/abdulbaset-ks/depdelta/internal/osv"
 )
 
@@ -102,6 +103,46 @@ func (c *Change) shouldBeInspected() bool {
 		}
 	}
 	return false
+}
+
+// ReportUnreadable turns the source of entries that depdelta could not read
+// (lockfile.Unreadable) into what it means for the reader: nobody looked at
+// the code. inputs are those Run was called with. Run it right after Run.
+func (r *Result) ReportUnreadable(inputs []Input) {
+	for i := range r.Files {
+		why := map[[2]string]string{}
+		for _, p := range inputs[i].After.Packages {
+			if reason, ok := strings.CutPrefix(p.Source, lockfile.Unreadable); ok {
+				why[[2]string{p.Name, p.Version}] = reason
+			}
+		}
+		if len(why) == 0 {
+			continue
+		}
+		for j := range r.Files[i].Changes {
+			c := &r.Files[i].Changes[j]
+			found := false
+			for _, v := range newVersions(c) {
+				if reason, ok := why[[2]string{c.Name, v}]; ok {
+					c.NotInspected = append(c.NotInspected, NotInspected{Version: v, Reasons: []string{reason}})
+					found = true
+				}
+			}
+			if !found {
+				continue
+			}
+			c.Host = ""
+			c.Sources = slices.DeleteFunc(c.Sources, func(s string) bool { return strings.HasPrefix(s, lockfile.Unreadable) })
+			if len(c.Sources) > 0 {
+				c.Host = lockfile.SourceHost(c.Sources[0])
+			}
+			c.Flags = slices.DeleteFunc(c.Flags, func(f Flag) bool {
+				return f == FlagNotInspected || f == FlagNonRegistry && len(c.Sources) == 0
+			})
+			c.Flags = append(c.Flags, FlagNotInspected)
+			sortFlags(c.Flags)
+		}
+	}
 }
 
 // Violations lists why the result breaks the policy; empty means it passes.

@@ -131,7 +131,7 @@ func TestBaseBranch(t *testing.T) {
 	if r.code != ExitOK {
 		t.Fatalf("exit %d: %s", r.code, r.stderr)
 	}
-	for _, want := range []string{"web/yarn.lock (npm): 3 added, 2 upgraded, 1 removed", "requirements.txt (PyPI): 5 added", "mylib https://example.com/mylib-1.0.tar.gz", "vulnerabilities: not checked (offline)"} {
+	for _, want := range []string{"web/yarn.lock (npm): 3 added, 2 upgraded, 1 removed", "requirements.txt (PyPI): 6 added", "mylib https://example.com/mylib-1.0.tar.gz", "vulnerabilities: not checked (offline)"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q in:\n%s", want, r.stdout)
 		}
@@ -170,7 +170,7 @@ func TestWorkingTreeDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = runCLI(t, dir, "--offline")
-	for _, want := range []string{"web/yarn.lock (npm): 1 added, 2 downgraded, 3 removed", "Cargo.lock (crates.io): 3 added", "requirements.txt (PyPI): 5 removed"} {
+	for _, want := range []string{"web/yarn.lock (npm): 1 added, 2 downgraded, 3 removed", "Cargo.lock (crates.io): 3 added", "requirements.txt (PyPI): 6 removed"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("missing %q in:\n%s%s", want, r.stdout, r.stderr)
 		}

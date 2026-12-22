@@ -141,7 +141,7 @@ func TestRegistriesAndDigests(t *testing.T) {
 		{"cargo old checksums", FormatCargo, "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n[metadata]\n\"checksum a 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)\" = \"aa\"\n",
 			[]string{"https://github.com/rust-lang/crates.io-index"}, []Digest{{Algo: "sha256", Value: "aa"}}},
 		{"nuget", FormatNuGet, `{"version":1,"dependencies":{"net8.0":{"a":{"type":"Direct","resolved":"1.0.0","contentHash":"aa"}}}}`, nil, []Digest{{Algo: "nuget", Value: "aa"}}},
-		{"gemfile", FormatGemfile, "GEM\n  remote: https://rubygems.org/\n  specs:\n    a (1.0.0)\n\nCHECKSUMS\n  a (1.0.0) sha256=aa\n", nil, []Digest{{Algo: "sha256", Value: "aa", File: "a (1.0.0"}}},
+		{"gemfile", FormatGemfile, "GEM\n  remote: https://rubygems.org/\n  specs:\n    a (1.0.0)\n\nCHECKSUMS\n  a (1.0.0) sha256=aa\n", []string{"https://rubygems.org"}, []Digest{{Algo: "sha256", Value: "aa", File: "a (1.0.0"}}},
 		{"composer", FormatComposer, `{"packages":[{"name":"a","version":"1.0.0","notification-url":"https://packagist.org/downloads/",
 			"source":{"type":"git","url":"https://git.example/a.git","reference":"0123456"},"dist":{"type":"zip","url":"https://api.github.com/repos/a/a/zipball/0123456","reference":"0123456"}}]}`,
 			[]string{"https://api.github.com", "https://git.example"}, []Digest{{Algo: "git", Value: "0123456"}}},
@@ -174,9 +174,9 @@ func TestYarnBerryArchiveURLHostile(t *testing.T) {
 	}
 }
 
-func TestEmptyNameIsSkipped(t *testing.T) {
+func TestEmptyNameIsUnreadable(t *testing.T) {
 	lf := auditParse(t, FormatNpm, `{"dependencies":{"":{"version":"1.0.0"}}}`)
-	if len(lf.Packages) != 0 || len(lf.Warnings) != 1 {
+	if len(lf.Packages) != 1 || lf.Packages[0].Source != Unreadable+"no name or version" || len(lf.Warnings) != 1 {
 		t.Errorf("packages %+v, warnings %q", lf.Packages, lf.Warnings)
 	}
 }

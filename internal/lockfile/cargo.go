@@ -1,7 +1,6 @@
 package lockfile
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -24,7 +23,6 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 	}
 	var pkgs []Package
 	var direct map[string]bool
-	other := 0
 	registries := registryCache{}
 	for _, p := range lock.Package {
 		switch {
@@ -56,13 +54,9 @@ func parseCargo(data []byte) ([]Package, []string, error) {
 			pkg.Source, pkg.Version = gitSource(repo, commit)
 			pkgs = append(pkgs, pkg)
 		default:
-			other++
+			pkgs = append(pkgs, unreadable(p.Name, p.Version, unknownKind, p.Source))
 		}
 	}
 	markTransitive(pkgs, direct)
-	var warnings []string
-	if other > 0 {
-		warnings = append(warnings, fmt.Sprintf("skipped %s from an unknown kind of source", plural(other, "crate")))
-	}
-	return pkgs, warnings, nil
+	return pkgs, nil, nil
 }

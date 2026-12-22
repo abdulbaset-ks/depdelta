@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,6 +75,9 @@ type Package struct {
 	// index and files, are on different ones. Empty when the lockfile does
 	// not say. See RegistryKey.
 	Registries []string `json:"-"`
+	// Repositories are where a Packagist package's archive and source are, in
+	// the form https://host/owner/name. Other registries keep the files.
+	Repositories []string `json:"-"`
 	// Digests are the hashes the lockfile expects of the package's archives.
 	Digests []Digest `json:"-"`
 }
@@ -215,11 +220,41 @@ func Parse(path string, format Format, data []byte) (*Lockfile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	pkgs, unsafe := dropUnsafe(pkgs)
+	if format == FormatRequirements {
+		var included int
+		if pkgs, included = dropKnownIncludes(path, pkgs); included > 0 {
+			warnings = append(warnings, fmt.Sprintf("includes %s, compared only as a lockfile of its own", plural(included, "other file")))
+		}
+	}
 	pkgs = dropOwnCode(path, pkgs)
+	markUnreadable(pkgs, p.ecosystem)
 	lf.Packages = dedupe(pkgs, p.ecosystem)
-	lf.Warnings = append(warnings, unsafe...)
+	lf.Warnings = append(warnings, unreadableWarnings(lf.Packages)...)
 	return lf, nil
+}
+
+// maxNamed is how many unreadable entries a warning names.
+const maxNamed = 3
+
+// unreadableWarnings says which entries could not be read, whether or not the
+// change is about them, by reason.
+func unreadableWarnings(pkgs []Package) []string {
+	byReason := map[string][]string{}
+	for _, p := range pkgs {
+		if why, ok := strings.CutPrefix(p.Source, Unreadable); ok {
+			byReason[why] = append(byReason[why], p.Name)
+		}
+	}
+	var out []string
+	for _, why := range slices.Sorted(maps.Keys(byReason)) {
+		names := slices.Compact(byReason[why])
+		more := ""
+		if n := len(names) - maxNamed; n > 0 {
+			names, more = names[:maxNamed], fmt.Sprintf(" and %d more", n)
+		}
+		out = append(out, fmt.Sprintf("could not check %s (%s%s): %s", plural(len(byReason[why]), "entry"), strings.Join(names, ", "), more, why))
+	}
+	return out
 }
 
 // invalid says that a file could not be decoded, and at which line. It
@@ -267,32 +302,36 @@ func atLine(data []byte, err error) string {
 	return fmt.Sprintf(" at line %d", line)
 }
 
-// dropUnsafe removes packages without a name or version, which no tool
-// writes, and those whose name or version holds control or
+// markUnreadable turns packages that cannot be looked up into unreadable
+// entries: those without a name or version, which no tool writes, npm packages
+// without an exact version, and names or versions that hold control or
 // invisible formatting characters (such as bidirectional overrides). No
-// registry allows them, and printed in a terminal, a CI log or a pull
-// request comment they could hide text or inject commands.
-func dropUnsafe(pkgs []Package) ([]Package, []string) {
-	var warnings []string
-	kept := pkgs[:0]
-	for _, p := range pkgs {
-		if p.Name == "" || p.Version == "" {
-			warnings = append(warnings, "skipped an entry with an empty name or version")
-			continue
+// registry allows those, and printed in a terminal, a CI log or a pull
+// request comment they could hide text or inject commands, so they are
+// escaped.
+func markUnreadable(pkgs []Package, eco Ecosystem) {
+	for i := range pkgs {
+		p := &pkgs[i]
+		why := ""
+		switch {
+		case p.Name == "" || p.Version == "":
+			why = "no name or version"
+		case unsafeText(p.Name) || p.Source == "" && unsafeText(p.Version):
+			why = "the name or version holds control or invisible characters"
+		case eco == Npm && p.Source == "" && !npmExact.MatchString(p.Version):
+			why = "not an exact version"
 		}
-		if p.Source != "" && !unsafeText(p.Name) {
-			// A source must stay visible, or hiding a character in a URL
-			// would hide the dependency. Escape it instead.
-			p.Source, p.Version = escapeUnsafe(p.Source), escapeUnsafe(p.Version)
+		if why != "" && !strings.HasPrefix(p.Source, Unreadable) {
+			u := unreadable(p.Name, p.Version, why, p.Source)
+			p.Name, p.Version = u.Name, u.Version
+			if p.Source == "" {
+				p.Source = u.Source // else it is known where the entry leads
+			}
 		}
-		if unsafeText(p.Name) || unsafeText(p.Version) {
-			warnings = append(warnings, fmt.Sprintf("skipped %s %s: the name or version holds control or invisible characters",
-				strconv.QuoteToASCII(p.Name), strconv.QuoteToASCII(p.Version)))
-			continue
+		if p.Source != "" {
+			p.Name, p.Version, p.Source = escapeUnsafe(p.Name), escapeUnsafe(p.Version), escapeUnsafe(p.Source)
 		}
-		kept = append(kept, p)
 	}
-	return kept, warnings
 }
 
 func unsafeText(s string) bool {

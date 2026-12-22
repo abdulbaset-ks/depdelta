@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -269,10 +270,11 @@ DEPENDENCIES
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lf.Packages) != 2 || lf.Packages[1].Name != "rack" || lf.Packages[0].Source != "https://rubygems.org/" || lf.Packages[0].Version != "0.1.0" {
+	if len(lf.Packages) != 4 || lf.Packages[2].Name != "rack" || lf.Packages[0].Source != "https://rubygems.org/" || lf.Packages[0].Version != "0.1.0 (https://rubygems.org/)" ||
+		!slices.Equal(lf.Packages[3].Registries, []string{"https://gems.example.com/private"}) {
 		t.Errorf("packages: %+v", lf.Packages)
 	}
-	want := []string{`skipped 2 gems from the gem server "gems.example.com", which is not rubygems.org`}
+	want := []string{"2 gems from sections that list gem servers other than rubygems.org; checked as rubygems.org gems, which may be wrong for private ones"}
 	if strings.Join(lf.Warnings, "\n") != strings.Join(want, "\n") {
 		t.Errorf("warnings: %q", lf.Warnings)
 	}
@@ -285,7 +287,7 @@ func TestGemfileSeveralRemotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lf.Packages) != 2 || len(lf.Warnings) != 1 || !strings.Contains(lf.Warnings[0], "2 gems come from a section that lists rubygems.org and other gem servers") {
+	if len(lf.Packages) != 2 || len(lf.Warnings) != 1 || !strings.Contains(lf.Warnings[0], "2 gems from sections that list gem servers other than rubygems.org") {
 		t.Errorf("packages %+v, warnings %q", lf.Packages, lf.Warnings)
 	}
 }

@@ -24,7 +24,7 @@ import (
 // branch or tag could read like a registry version ("1.0.0"), so without a
 // commit the version is the whole source.
 func gitSource(repo, ref string) (source, version string) {
-	repo = strings.TrimPrefix(cleanURL(gitURL(repo)), "git+")
+	repo = strings.TrimPrefix(cleanURL(gitURL(normalRef(repo))), "git+")
 	source = "git+" + repo
 	if ref != "" {
 		source += "#" + ref
@@ -41,12 +41,113 @@ var commitRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 // dependency in disguise, and is reported as one so that an allow entry
 // for the repository covers it.
 func urlSource(u string) (source, version string) {
+	u = normalRef(u)
 	if repo, ref, ok := githubArchive(u); ok {
 		return gitSource(repo, ref)
 	}
 	u, _, _ = strings.Cut(u, "#") // Yarn appends the archive's hash
 	source = cleanURL(u)
 	return source, source
+}
+
+// normalRef writes a URL the way package managers understand it. They parse
+// it with a standard URL parser, which drops line breaks and tabs, ignores
+// the case of the scheme, and for http and https takes any number of slashes
+// and backslashes in front of the host: "HTTPS:\\host/x", "https:host/x" and
+// "https:///host/x" are all https://host/x. Text without a scheme only loses
+// the spaces around it.
+func normalRef(ref string) string {
+	if plainRef(ref) {
+		return ref
+	}
+	ref = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(ref)
+	ref = strings.TrimFunc(ref, func(r rune) bool { return r <= ' ' })
+	scheme := refScheme(ref)
+	if scheme == "" {
+		return ref
+	}
+	rest := ref[len(scheme)+1:]
+	switch scheme[strings.LastIndex(scheme, "+")+1:] { // "git+https"
+	case "http", "https":
+		end := strings.IndexAny(rest, "?#")
+		if end < 0 {
+			end = len(rest)
+		}
+		rest = "//" + strings.TrimLeft(strings.ReplaceAll(rest[:end], `\`, "/"), "/") + rest[end:]
+	}
+	return scheme + ":" + rest
+}
+
+// plainRef quickly recognizes a URL that normalRef would leave as it is.
+func plainRef(ref string) bool {
+	rest, ok := strings.CutPrefix(ref, "https://")
+	if !ok || rest == "" || rest[0] == '/' {
+		return false
+	}
+	for i := range len(rest) {
+		if rest[i] <= ' ' || rest[i] == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// refScheme returns the scheme of a reference in lower case, or "" when it
+// has none. A single letter is a Windows drive.
+func refScheme(ref string) string {
+	i := strings.IndexByte(ref, ':')
+	if i < 2 || !validScheme(ref[:i]) || !isLetter(ref[0]) {
+		return ""
+	}
+	return strings.ToLower(ref[:i])
+}
+
+func isLetter(c byte) bool { return 'a' <= c|0x20 && c|0x20 <= 'z' }
+
+// otherSource describes a reference with a scheme depdelta does not know. It
+// leads out of the repository for all depdelta can tell.
+func otherSource(ref string) (source, version string) {
+	source = cleanURL(ref)
+	if strings.HasSuffix(source, unparsableURL) {
+		// No host to be found: show what cannot be a secret.
+		scheme := refScheme(ref)
+		rest := ref[len(scheme)+1:]
+		if i := strings.IndexAny(rest, "?#"); i >= 0 {
+			rest = rest[:i]
+		}
+		if at := strings.LastIndex(rest, "@"); at > 0 && strings.Contains(rest[:at], ":") {
+			rest = rest[at+1:]
+		}
+		source = scheme + ":" + rest
+	}
+	return source, source
+}
+
+// Unreadable marks the Source of an entry that depdelta cannot make sense of:
+// "unreadable:" and why. The entry takes part in the comparison like any
+// other, so one that is new or different is reported, and one that was there
+// before is not.
+const Unreadable = "unreadable:"
+
+// unreadable makes a package of an entry that could not be read. detail, as
+// written in the lockfile, tells apart entries that differ.
+func unreadable(name, version, why, detail string) Package {
+	name, version, detail = strings.TrimSpace(name), strings.TrimSpace(version), strings.TrimSpace(detail)
+	if refScheme(detail) != "" {
+		_, detail = otherSource(normalRef(detail))
+	}
+	switch {
+	case version == "" && detail == "":
+		version = "unknown version"
+	case version == "":
+		version = detail
+	case detail != "" && detail != version:
+		version += " (" + detail + ")"
+	}
+	if name == "" {
+		name = "unnamed entry"
+	}
+	return Package{Name: name, Version: version, Source: Unreadable + why}
 }
 
 // localSource describes a file or directory on disk, relative to the
@@ -66,6 +167,7 @@ func localSource(p string) (source, version string) {
 // sourceFor classifies a reference that is not a registry version: a git
 // URL or shorthand, a download URL, or a local path.
 func sourceFor(ref string) (source, version string) {
+	ref = normalRef(ref)
 	switch {
 	case isGitRef(ref):
 		repo, commit, _ := strings.Cut(ref, "#")
@@ -79,15 +181,25 @@ func sourceFor(ref string) (source, version string) {
 	case strings.HasPrefix(ref, "http://"), strings.HasPrefix(ref, "https://"):
 		return urlSource(ref)
 	}
-	return localSource(ref)
+	switch refScheme(ref) {
+	case "", "file":
+		return localSource(ref)
+	case "link", "portal", "workspace":
+		_, dir, _ := strings.Cut(ref, ":")
+		return "path:" + dir, "path:" + dir // always a folder
+	}
+	return otherSource(ref)
 }
+
+// scpRE matches an scp-like address, user@host:path.
+var scpRE = regexp.MustCompile(`^[\w.-]+@[\w.-]+:`)
 
 // isGitRef reports whether ref names a git repository: a git URL, a
 // hosting shorthand (github:user/repo) or an scp-like address.
 func isGitRef(ref string) bool {
-	return hasAnyPrefix(ref, "git+", "git://", "git@", "github:", "gitlab:", "bitbucket:", "gist:") ||
+	return hasAnyPrefix(ref, "git+", "git://", "github:", "gitlab:", "bitbucket:", "gist:") ||
 		(strings.HasPrefix(ref, "http") && (strings.Contains(ref, ".git#") || strings.HasSuffix(ref, ".git"))) ||
-		strings.HasPrefix(ref, "ssh://")
+		strings.HasPrefix(ref, "ssh://") || scpRE.MatchString(ref)
 }
 
 // gitURL turns hosting shorthands and scp-like addresses into URLs.
@@ -244,7 +356,7 @@ func validScheme(s string) bool {
 // SourceHost returns the host a non-registry source downloads from, or ""
 // for a local file or directory.
 func SourceHost(source string) string {
-	if source == "" || strings.HasPrefix(source, "file:") || strings.HasPrefix(source, "path:") {
+	if source == "" || hasAnyPrefix(source, "file:", "path:", Unreadable) {
 		return ""
 	}
 	raw := strings.TrimPrefix(source, "git+")
@@ -390,12 +502,18 @@ func escapeUnsafe(s string) string {
 // URL, a local path or a GitHub shorthand (user/repo).
 func nonRegistrySpec(spec string) bool {
 	spec = strings.TrimSpace(spec)
-	if strings.Contains(spec, "://") || isGitRef(spec) || hasAnyPrefix(spec, "file:", "link:", "portal:") {
+	if strings.Contains(spec, "://") || isGitRef(spec) {
+		return true
+	}
+	switch refScheme(spec) {
+	case "":
+	case "npm", "workspace", "catalog", "jsr", "patch":
+		return false // what they stand for is in the lockfile
+	default:
 		return true
 	}
 	// user/repo, user/repo#ref: no spaces, no version operators, one slash.
-	if i := strings.Index(spec, "/"); i > 0 && !strings.HasPrefix(spec, "@") && !strings.HasPrefix(spec, "npm:") &&
-		!strings.HasPrefix(spec, "workspace:") && !strings.ContainsAny(spec, " <>=^~|*") && !strings.Contains(spec[i+1:], "/") {
+	if i := strings.Index(spec, "/"); i > 0 && !strings.HasPrefix(spec, "@") && !strings.ContainsAny(spec, " <>=^~|*") && !strings.Contains(spec[i+1:], "/") {
 		return true
 	}
 	return false
@@ -444,11 +562,35 @@ func npmResolved(name, version, resolved string, specAsked bool) (source, ver, r
 	if base, ok := publicNpmTarball(resolved, name, version); ok {
 		return "", version, base
 	}
+	resolved = normalRef(resolved)
 	if hasAnyPrefix(resolved, "http://", "https://") && !isGitRef(resolved) {
 		if base, ok := npmRegistryTarball(resolved, name, version); ok && (npmPublicHost(resolved) || !specAsked) {
 			return "", version, base
 		}
 	}
-	source, ver = sourceFor(resolved)
+	source, ver = npmRef(resolved)
 	return source, ver, ""
+}
+
+// githubShorthand matches user/repo, which npm reads as a GitHub repository.
+var githubShorthand = regexp.MustCompile(`^[\w-][\w.-]*/[\w.-]+(?:#.*)?$`)
+
+// npmRef classifies what npm wrote for a package instead of a version. Paths
+// carry "file:"; without it "user/repo" is a repository on GitHub, and Yarn 1
+// writes the name of an archive in its offline mirror. Anything else would
+// make npm look for some other version, tag or package.
+func npmRef(ref string) (source, version string) {
+	ref = normalRef(ref)
+	if refScheme(ref) != "" || isGitRef(ref) {
+		return sourceFor(ref)
+	}
+	plain, commit, _ := strings.Cut(ref, "#")
+	switch {
+	case isArchive(plain):
+		return localSource(plain)
+	case githubShorthand.MatchString(ref):
+		return gitSource("github:"+plain, commit)
+	}
+	p := unreadable("", "", "neither a version nor a source depdelta knows", ref)
+	return p.Source, p.Version
 }
