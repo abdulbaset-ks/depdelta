@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func parseFixture(t *testing.T, rel string) *Lockfile {
@@ -505,5 +506,46 @@ func TestBunWorkspacePin(t *testing.T) {
 		if want := p.Name == "loose"; p.Transitive != want {
 			t.Errorf("%s %s transitive=%v", p.Name, p.Version, p.Transitive)
 		}
+	}
+}
+
+// Errors reach public comments and logs, and the file may not be a lockfile
+// at all, so they must not repeat what it says.
+func TestErrorsDoNotQuoteTheFile(t *testing.T) {
+	for _, format := range Formats() {
+		for _, body := range []string{
+			"canary123 = canary123 = canary123\n",
+			"canary123\ncanary123 canary123: [canary123\n",
+			"\n\ncanary123: canary123: canary123\n",
+			`{"canary123": canary123}`,
+			`{"lockfileVersion":"canary123","packages":["canary123"],"version":"canary123","dependencies":"canary123","default":"canary123"}`,
+			`{"lockfileVersion":1,"packages":{"canary123":[]}}`,
+			`{"lockfileVersion":1,"packages":{"canary123":["canary123"]}}`,
+			"__metadata:\n  version: 8\ncanary123:\n  - canary123\n",
+			"module x\nrequire canary123\n",
+			"[[package]]\nname = \"canary123\n",
+			"[[package]]\nname = [\"canary123\"]\n",
+			"GEM\n  specs:\n    canary123\n",
+		} {
+			if _, err := Parse("f", Format(format), []byte(body)); err != nil && strings.Contains(err.Error(), "canary") {
+				t.Errorf("%s: %q: %v", format, body, err)
+			}
+		}
+	}
+	_, err := Parse("f", FormatNpm, []byte("{\n\"packages\": x}"))
+	if want := "f: invalid package-lock JSON at line 2"; err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestRequirementsManyContinuations(t *testing.T) {
+	data := strings.Repeat("\\\n", 200_000) + "six==1.16.0 \\\n --hash=sha256:00"
+	start := time.Now()
+	lf, err := Parse("requirements.txt", FormatRequirements, []byte(data))
+	if err != nil || len(lf.Packages) != 1 {
+		t.Fatalf("packages = %+v, error %v", lf, err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("joining 200,000 lines took %v", d)
 	}
 }

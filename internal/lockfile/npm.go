@@ -51,7 +51,7 @@ type npmDepV1 struct {
 func parseNpm(data []byte) ([]Package, []string, error) {
 	var lock npmLock
 	if err := json.Unmarshal(data, &lock); err != nil {
-		return nil, nil, fmt.Errorf("invalid package-lock JSON: %w", err)
+		return nil, nil, invalid("package-lock JSON", data, err)
 	}
 	var pkgs []Package
 	skipped := 0
@@ -257,13 +257,13 @@ func parseYarnClassic(data []byte) ([]Package, []string, error) {
 		if !strings.HasPrefix(raw, " ") {
 			flush()
 			if !strings.HasSuffix(raw, ":") {
-				return nil, nil, fmt.Errorf("line %d: unexpected content %q", i+1, raw)
+				return nil, nil, fmt.Errorf("line %d: unexpected content", i+1)
 			}
 			first := strings.SplitN(strings.TrimSuffix(raw, ":"), ",", 2)[0]
 			first = strings.Trim(strings.TrimSpace(first), `"`)
 			n, rng, ok := splitNpmSpec(first)
 			if !ok {
-				return nil, nil, fmt.Errorf("line %d: cannot read package name from %q", i+1, raw)
+				return nil, nil, fmt.Errorf("line %d: cannot read package name", i+1)
 			}
 			if real, ok := strings.CutPrefix(rng, "npm:"); ok {
 				// alias: "alias@npm:real@^1"
@@ -338,7 +338,7 @@ type yarnBerryEntry struct {
 func parseYarnBerry(data []byte) ([]Package, []string, error) {
 	var doc map[string]yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, nil, fmt.Errorf("invalid yarn.lock: %w", err)
+		return nil, nil, invalid("yarn.lock", data, err)
 	}
 	var pkgs []Package
 	var direct map[string]bool
@@ -351,7 +351,7 @@ func parseYarnBerry(data []byte) ([]Package, []string, error) {
 		}
 		var e yarnBerryEntry
 		if err := node.Decode(&e); err != nil {
-			return nil, nil, fmt.Errorf("entry %q: %w", key, err)
+			return nil, nil, fmt.Errorf("invalid yarn.lock: an entry has the wrong shape%s", atLine(data, err))
 		}
 		i := strings.Index(e.Resolution, "@npm:")
 		if i <= 0 {
@@ -704,7 +704,7 @@ func parsePnpm(data []byte) ([]Package, []string, error) {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid pnpm-lock.yaml: %w", err)
+			return nil, nil, invalid("pnpm-lock.yaml", data, err)
 		}
 		for k, e := range lock.Packages {
 			all[k] = e

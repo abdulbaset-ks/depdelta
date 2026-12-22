@@ -22,7 +22,7 @@ func parseGradle(data []byte) ([]Package, []string, error) {
 		}
 		parts := strings.Split(coord, ":")
 		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || strings.ContainsAny(coord, " \t") {
-			return nil, nil, fmt.Errorf("line %d: expected group:artifact:version, got %q", i+1, raw)
+			return nil, nil, fmt.Errorf("line %d: expected group:artifact:version", i+1)
 		}
 		pkgs = append(pkgs, Package{Name: parts[0] + ":" + parts[1], Version: parts[2]})
 	}
