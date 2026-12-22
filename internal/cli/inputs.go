@@ -140,7 +140,7 @@ func (l *loader) changedLockfiles(ctx context.Context) ([]string, error) {
 	}
 	var paths []string
 	for _, p := range changed {
-		if _, ok := lockfile.Detect(p); ok && !ignoredPath(p) {
+		if _, ok := lockfile.Detect(p); ok && !lockfile.Vendored(p) {
 			paths = append(paths, p)
 		}
 	}

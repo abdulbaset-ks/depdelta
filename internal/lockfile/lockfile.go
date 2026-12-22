@@ -205,6 +205,17 @@ func Detect(path string) (Format, bool) {
 	return "", false
 }
 
+// Vendored reports whether a path leads through a folder of installed or
+// vendored dependencies, whose lockfiles are not the project's own.
+func Vendored(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if part == "node_modules" || part == "vendor" || part == ".venv" {
+			return true
+		}
+	}
+	return false
+}
+
 // Parse parses data in the given format. An empty or missing file should be
 // passed as nil data; it parses to an empty lockfile.
 func Parse(path string, format Format, data []byte) (*Lockfile, error) {

@@ -107,7 +107,8 @@ func dropKnownIncludes(lockPath string, pkgs []Package) (kept []Package, dropped
 	kept = pkgs[:0]
 	for _, p := range pkgs {
 		if file, ok := strings.CutPrefix(p.Source, includedFile); ok {
-			if _, known := Detect(path.Join(path.Dir(strings.ReplaceAll(lockPath, `\`, "/")), file)); known && insideRepo(lockPath, file) {
+			full := path.Join(path.Dir(strings.ReplaceAll(lockPath, `\`, "/")), file)
+			if _, known := Detect(full); known && !Vendored(full) && refScheme(file) == "" && insideRepo(lockPath, file) {
 				dropped++
 				continue
 			}

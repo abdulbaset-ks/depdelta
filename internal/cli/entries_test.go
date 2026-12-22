@@ -54,6 +54,7 @@ func TestUnusualEntriesAreReported(t *testing.T) {
 		{"pip: no exact version", "requirements.txt", "idna==3.10\n", "idna==3.10\nother>=1.0\n", "+ other >=1.0", "not-inspected"},
 		{"pip: included URL", "requirements.txt", "idna==3.10\n", "idna==3.10\n-r https://files.example/more.txt\n", "https://files.example/more.txt", "non-registry"},
 		{"pip: included file", "requirements.txt", "idna==3.10\n", "idna==3.10\n-r docs/more.txt\n", "docs/more.txt", "not-inspected"},
+		{"pip: included file in a skipped folder", "requirements.txt", "idna==3.10\n", "idna==3.10\n-r vendor/requirements.txt\n", "vendor/requirements.txt", "not-inspected"},
 		{"Pipfile: other version control", "Pipfile.lock", `{"default":{}}`, `{"default":{"other":{"hg":"https://hg.example/x","ref":"abc"}}}`, "https://hg.example/x", "non-registry"},
 		{"poetry: unknown source", "poetry.lock", poetryLock, poetryLock + "\n[[package]]\nname = \"other\"\nversion = \"1.0\"\n[package.source]\ntype = \"new-kind\"\nurl = \"x\"\n", "+ other 1.0", "not-inspected"},
 		{"pnpm: scheme in upper case", "pnpm-lock.yaml", pnpmLock, pnpmLock + "\n  other@1.0.0:\n    resolution: {tarball: HTTPS://files.example/pkg}\n", "https://files.example/pkg", "non-registry"},

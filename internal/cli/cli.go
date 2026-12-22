@@ -412,17 +412,6 @@ func parseAge(s string) (time.Duration, error) {
 	return d, nil
 }
 
-// ignoredPath skips lockfiles inside dependency folders and test fixtures
-// of vendored code, which are not the project's own dependencies.
-func ignoredPath(p string) bool {
-	for _, part := range strings.Split(p, "/") {
-		if part == "node_modules" || part == "vendor" || part == ".venv" {
-			return true
-		}
-	}
-	return false
-}
-
 func loadPair(ctx context.Context, oldArg, newArg string, forced lockfile.Format, env Env) ([]analyze.Input, error) {
 	var repo *gitutil.Repo
 	read := func(arg string) ([]byte, string, error) {
