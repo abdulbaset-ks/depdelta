@@ -122,7 +122,7 @@ func classify(p string) class {
 			return classAuxile
 		}
 		return classCode
-	case isGypFile(p), isManifest(p):
+	case isGypFile(p), isManifest(p), path.Base(p) == "entry_points.txt":
 		return classCode
 	case npmSearched[strings.ToLower(path.Ext(p))]:
 		return classNames
@@ -230,11 +230,16 @@ func (c *collector) add(name string, size int64, r io.Reader) error {
 	head = head[:n]
 	kind := classify(c.afterRoot(name))
 	if kind == classOther && bytes.HasPrefix(head, []byte("#!")) {
-		kind = classNames
+		kind = classAuxile
 	}
 	// The start of an executable is kept when nothing else is.
 	program := func() {
 		if isExecutable(head) && isBinary(head) {
+			f.Data = bytes.Clone(head)
+		}
+		// Of a script without an extension too, so that it is not taken for data
+		// if it turns out to be a command.
+		if langOf(name) == langNone && bytes.HasPrefix(head, []byte("#!")) {
 			f.Data = bytes.Clone(head)
 		}
 	}

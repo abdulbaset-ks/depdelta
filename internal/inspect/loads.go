@@ -3,8 +3,10 @@ package inspect
 import (
 	"bytes"
 	"encoding/json"
+	"hash/maphash"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -16,19 +18,59 @@ import (
 // loader finds them.
 type loader struct {
 	r       *runner
-	name    string            // of the npm package, which may import itself
-	modules map[string]string // Python files by the name they are imported with
+	name    string              // of the npm package, which may import itself
+	modules map[string][]string // Python files by the name they are imported with
+	crate   map[string][]string // Rust files by the name of their module
+	odd     bool                // some have names with unusual characters
 	queue   []string
+	seed    maphash.Seed
+	tried   map[uint64]bool // what was looked up before, hashed as it can be long
+}
+
+// again reports whether something was looked up before.
+func (l *loader) again(kind byte, name string) bool {
+	var h maphash.Hash
+	h.SetSeed(l.seed)
+	_ = h.WriteByte(kind)
+	_, _ = h.WriteString(name)
+	k := h.Sum64()
+	if l.tried[k] {
+		return true
+	}
+	l.tried[k] = true
+	return false
 }
 
 func (s *scanner) loadedCode(r *runner, files []File) {
-	l := &loader{r: r, modules: map[string]string{}}
+	l := &loader{r: r, modules: map[string][]string{}, crate: map[string][]string{}, seed: maphash.MakeSeed(), tried: map[uint64]bool{}}
 	aux := map[lang]bool{}
+	tops := map[string]string{}
 	for _, f := range files {
-		if lang := langOf(f.Path); lang != langNone && isAuxiliary(f.Path) {
-			aux[lang] = true
-			if lang == langPy {
-				l.modules[pyModule(f.Path)] = f.Path
+		lang := langOf(f.Path)
+		if lang == langNone || !isAuxiliary(f.Path) {
+			continue
+		}
+		aux[lang] = true
+		switch lang {
+		case langPy:
+			// Several files can have one name. Which of them Python takes
+			// depends on how the package is installed, so all count.
+			name := pyModule(f.Path)
+			l.modules[name] = append(l.modules[name], f.Path)
+			if top := l.top(path.Dir(f.Path), tops); top != "" {
+				if in := pyModule(strings.TrimPrefix(f.Path, top+"/")); in != name {
+					l.modules[in] = append(l.modules[in], f.Path)
+				}
+			}
+		case langRust:
+			name := strings.TrimSuffix(path.Base(f.Path), ".rs")
+			if name == "mod" {
+				name = path.Base(path.Dir(f.Path))
+			}
+			l.crate[name] = append(l.crate[name], f.Path)
+		case langJS:
+			for i := 0; i < len(f.Path) && !l.odd; i++ {
+				l.odd = !pathByte[f.Path[i]]
 			}
 		}
 	}
@@ -36,8 +78,11 @@ func (s *scanner) loadedCode(r *runner, files []File) {
 		if inWheelScripts(f.Path) {
 			l.load(f.Path, langPy)
 		}
-		if strings.HasSuffix(f.Path, ".dist-info/entry_points.txt") || strings.HasSuffix(f.Path, ".egg-info/entry_points.txt") {
-			for _, m := range entryPoint.FindAllSubmatch(f.Data, 1000) {
+		if isEntryPoints(f.Path) {
+			if cutShort(f) {
+				s.missFile(f)
+			}
+			for _, m := range entryPoint.FindAllSubmatch(f.Data, -1) {
 				l.module(string(m[1]))
 			}
 		}
@@ -45,11 +90,14 @@ func (s *scanner) loadedCode(r *runner, files []File) {
 	if f, ok := r.files["package.json"]; ok {
 		l.manifest(f)
 	}
+	if f, ok := r.files["Cargo.toml"]; ok {
+		l.cargo(f)
+	}
 	for _, f := range files {
 		if s.expired() {
 			return
 		}
-		if lang := langOf(f.Path); aux[lang] && !isAuxiliary(f.Path) {
+		if lang := langOf(f.Path); aux[lang] && (!isAuxiliary(f.Path) || s.installFiles[f.Path] > 0) {
 			l.follow(f, lang)
 		}
 	}
@@ -66,11 +114,36 @@ func (s *scanner) loadedCode(r *runner, files []File) {
 	}
 }
 
+// isEntryPoints reports the file that lists the commands of a Python package.
+func isEntryPoints(p string) bool {
+	return strings.HasSuffix(p, ".dist-info/entry_points.txt") || strings.HasSuffix(p, ".egg-info/entry_points.txt")
+}
+
+// top is the folder that holds the outermost Python package a folder is in,
+// or "" when that is the root of the archive.
+func (l *loader) top(dir string, known map[string]string) string {
+	if dir == "." {
+		return ""
+	}
+	if t, ok := known[dir]; ok {
+		return t
+	}
+	parent := path.Dir(dir)
+	t := ""
+	if _, ok := l.r.files[parent+"/__init__.py"]; ok && parent != "." {
+		t = l.top(parent, known)
+	} else if _, ok := l.r.files[dir+"/__init__.py"]; ok && parent != "." {
+		t = parent
+	}
+	known[dir] = t
+	return t
+}
+
 // load records that ordinary use of the package runs a file.
 func (l *loader) load(p string, as lang) {
 	s := l.r.s
 	f, ok := l.r.files[p]
-	if !ok || s.loaded[p] || s.installFiles[p] > 0 || langOf(p) != langNone && !isAuxiliary(p) {
+	if !ok || s.loaded[p] || s.installFiles[p] > 0 || langOf(p) != langNone && langOf(p) != langShell && !isAuxiliary(p) {
 		return // scanned anyway
 	}
 	if langOf(p) == langNone {
@@ -106,10 +179,9 @@ func (l *loader) manifest(f File) {
 		return
 	}
 	_ = json.Unmarshal(pkg["name"], &l.name)
-	n := 0
 	var walk func(v any)
 	walk = func(v any) {
-		if n++; n > 10000 {
+		if l.r.s.expired() {
 			return
 		}
 		switch v := v.(type) {
@@ -135,11 +207,21 @@ func (l *loader) manifest(f File) {
 			walk(v)
 		}
 	}
+	// Every file in this folder is a command.
+	var dirs struct{ Bin string }
+	if json.Unmarshal(pkg["directories"], &dirs) == nil && dirs.Bin != "" && len(dirs.Bin) < maxName {
+		in := strings.TrimPrefix(path.Clean("/"+dirs.Bin), "/") + "/"
+		for name := range l.r.files {
+			if strings.HasPrefix(name, in) {
+				l.load(name, langJS)
+			}
+		}
+	}
 }
 
 // pattern loads the files that a name with "*" in "exports" stands for.
 func (l *loader) pattern(p string) {
-	if !isAuxiliary(p) {
+	if !isAuxiliary(p) || l.again('*', p) {
 		return // everything else is scanned anyway, unless it is exported by "*"
 	}
 	before, after, _ := strings.Cut(p, "*")
@@ -161,6 +243,9 @@ func (l *loader) path(p string) {
 	if p == "." {
 		p = ""
 	}
+	if l.again('/', p) || l.r.s.expired() {
+		return
+	}
 	if f := l.r.find(p, langNone); f != "" {
 		l.load(f, langJS)
 	}
@@ -170,28 +255,111 @@ func (l *loader) js(f File) {
 	dir := path.Dir(f.Path)
 	l.r.strings(f.Data, func(parts [][]byte) {
 		for _, b := range parts {
-			// "." and ".." load the folder's index file.
-			if bytes.HasPrefix(b, []byte("./")) || bytes.HasPrefix(b, []byte("..")) || len(b) == 1 && b[0] == '.' {
-				l.path(path.Join(dir, string(b)))
-			} else if l.name != "" && len(b) > len(l.name) && b[len(l.name)] == '/' && string(b[:len(l.name)]) == l.name {
-				l.path(string(b[len(l.name)+1:]))
-			}
+			l.ref(dir, b, false)
 		}
 		// path.join(__dirname, "test", "x.js")
 		if len(parts) > 1 {
-			joined := string(bytes.Join(parts, []byte("/")))
-			l.path(path.Join(dir, joined))
-		} else if len(parts) == 1 && bytes.IndexByte(parts[0], '/') >= 0 && parts[0][0] != '.' {
-			// path.join(__dirname, "test/x.js"), __dirname + "/test/x.js"
-			l.path(path.Join(dir, string(parts[0])))
+			l.path(path.Join(dir, string(bytes.Join(parts, []byte("/")))))
+		} else if len(parts) == 1 {
+			l.ref(dir, parts[0], true)
 		}
 	})
+	l.unusual(f.Data, dir)
+}
+
+// ref loads what a string in a file in dir may name. With joined, it may also
+// be the end of a path: path.join(__dirname, "test/x.js"), __dirname + "/test/x.js".
+func (l *loader) ref(dir string, b []byte, joined bool) {
+	switch {
+	case len(b) == 0:
+	// "." and ".." load the folder's index file.
+	case bytes.HasPrefix(b, []byte("./")) || bytes.HasPrefix(b, []byte("..")) || len(b) == 1 && b[0] == '.':
+		l.path(path.Join(dir, string(b)))
+	case l.name != "" && len(b) > len(l.name) && b[len(l.name)] == '/' && string(b[:len(l.name)]) == l.name:
+		l.path(string(b[len(l.name)+1:]))
+	case joined && bytes.IndexByte(b, '/') >= 0 && b[0] != '.':
+		l.path(path.Join(dir, string(b)))
+	}
+}
+
+var dirname = []byte("${__dirname}")
+
+// unusual finds paths that are written in another way than most: with
+// escapes, "?" or "#" after the name, ${__dirname}, or characters that are
+// rare in names.
+func (l *loader) unusual(data []byte, dir string) {
+	for i := 0; i < len(data); i++ {
+		if !isQuote(data[i]) {
+			continue
+		}
+		if l.r.s.expired() {
+			return
+		}
+		q, end, special, slash := data[i], i+1, l.odd, false
+		for ; end < len(data) && end-i < maxName && data[end] != q && data[end] != '\n'; end++ {
+			switch data[end] {
+			case '\\':
+				special = true
+				end++
+			case '?', '#', '$':
+				special = true
+			case '/', '.':
+				slash = true
+			}
+		}
+		// The end may be the start of another: the quote before may be one
+		// in a comment.
+		if !special || !slash || end >= len(data) || data[end] != q {
+			continue
+		}
+		b := unescape(data[i+1 : end])
+		b = bytes.TrimPrefix(b, dirname)
+		l.ref(dir, b, true)
+		if cut := bytes.IndexAny(b, "?#"); cut > 0 {
+			l.ref(dir, b[:cut], true)
+		}
+	}
+}
+
+// unescape is the text of a JavaScript string.
+func unescape(b []byte) []byte {
+	if bytes.IndexByte(b, '\\') < 0 {
+		return b
+	}
+	var out []byte
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' || i+1 == len(b) {
+			out = append(out, b[i])
+			continue
+		}
+		i++
+		digits := ""
+		next := i
+		switch rest := b[i+1:]; {
+		case b[i] == 'x' && len(rest) >= 2:
+			digits, next = string(rest[:2]), i+2
+		case b[i] == 'u' && len(rest) >= 1 && rest[0] == '{':
+			if n := bytes.IndexByte(rest, '}'); n > 0 {
+				digits, next = string(rest[1:n]), i+1+n
+			}
+		case b[i] == 'u' && len(rest) >= 4:
+			digits, next = string(rest[:4]), i+4
+		}
+		if n, err := strconv.ParseUint(digits, 16, 32); err == nil {
+			out = append(out, string(rune(n))...)
+			i = next
+		} else {
+			out = append(out, b[i])
+		}
+	}
+	return out
 }
 
 var (
-	entryPoint = regexp.MustCompile(`(?m)^[^#;\[\n=]+=\s*([\w.]+)`)
-	pyDynamic  = regexp.MustCompile(`^(?:import_module|import__|module)\s*\(\s*['"](\.*[\w.]+)['"]`)
-	rustModule = regexp.MustCompile(`(?m)^[ \t]*(?:pub(?:\([^)\n]*\))?[ \t]+)?mod[ \t]+(?:r#)?(\w+)[ \t]*;`)
+	entryPoint = regexp.MustCompile(`(?m)^[^\n=]+=[ \t]*([^\s:\[]+)`)
+	pyDynamic  = regexp.MustCompile(`^(?:import_module|import__|module)\s*\(\s*(?:\w+\s*=\s*)?[rRuU]?['"](\.*[\w.]+)['"]`)
+	rustModule = regexp.MustCompile(`\bmod\s+(?:r#)?(\w+)\s*([;{])`)
+	rustRoot   = regexp.MustCompile(`(?:^|[\s{,.])path\s*=\s*["']([^"'\n]{1,500}\.rs)["']`)
 	rustFile   = regexp.MustCompile(`(?:#\[path\s*=\s*|include!\s*\(\s*)"([^"\n]{1,500})"`)
 )
 
@@ -199,6 +367,9 @@ var (
 // archive may keep its packages in.
 func pyModule(p string) string {
 	p = strings.TrimSuffix(strings.TrimSuffix(p, path.Ext(p)), "/__init__")
+	if p == "__init__" {
+		return "" // the root of the archive is the package
+	}
 	for _, d := range []string{"src/", "lib/", "python/"} {
 		p = strings.TrimPrefix(p, d)
 	}
@@ -212,8 +383,20 @@ func pyModule(p string) string {
 
 // module loads a Python module, and with it the packages it is in.
 func (l *loader) module(name string) {
-	for len(name) < maxName && name != "" {
-		if p, ok := l.modules[name]; ok {
+	l.named(name)
+	if _, ok := l.r.files["__init__.py"]; ok {
+		// The root of the archive is the package, whose name is not in it.
+		_, name, _ = strings.Cut(name, ".")
+		l.named(name)
+	}
+}
+
+func (l *loader) named(name string) {
+	for len(name) < maxName && name != "" && len(l.modules) > 0 {
+		if l.again('.', name) || l.r.s.expired() {
+			return // and so were the packages it is in
+		}
+		for _, p := range l.modules[name] {
 			l.load(p, langPy)
 		}
 		i := strings.LastIndexByte(name, '.')
@@ -245,8 +428,8 @@ func (l *loader) py(f File) {
 		return strings.Trim(base+"."+rest, ".")
 	}
 	data := f.Data
-	closed := true // whether there can be another ")"
-	for i := 0; ; i++ {
+	var skipped tailSpan
+	for i := 0; !l.r.s.expired(); i++ {
 		n := bytes.Index(data[i:], []byte("import"))
 		if n < 0 {
 			break
@@ -260,7 +443,7 @@ func (l *loader) py(f File) {
 		if len(rest) > 0 && isWord(rest[0]) {
 			continue
 		}
-		name, ok := importedFrom(data[:i])
+		name, plain, ok := importedFrom(data[:i])
 		if !ok {
 			continue
 		}
@@ -269,31 +452,12 @@ func (l *loader) py(f File) {
 			from = absolute(name)
 			l.module(from)
 		}
-		rest = bytes.TrimLeft(rest, " \t")
-		if len(rest) > 0 && rest[0] == '(' {
-			end := -1
-			if closed {
-				end = bytes.IndexByte(rest, ')')
+		l.imported(rest, &skipped, func(item string) {
+			l.module(strings.Trim(from+"."+item, "."))
+			if plain && name != "" {
+				l.module(item)
 			}
-			if closed = end >= 0; !closed {
-				continue
-			}
-			rest = rest[1:end]
-		} else {
-			end := 0
-			for end < len(rest) && rest[end] != ';' && rest[end] != '#' && (rest[end] != '\n' || end > 0 && (rest[end-1] == '\\' || rest[end-1] == '\r' && end > 1 && rest[end-2] == '\\')) {
-				end++
-			}
-			rest = rest[:end]
-		}
-		for line := range bytes.SplitSeq(rest, []byte("\n")) {
-			line, _, _ = bytes.Cut(line, []byte("#"))
-			for item := range bytes.SplitSeq(line, []byte(",")) {
-				if w := bytes.Fields(bytes.TrimRight(item, "\\ \t\r")); len(w) > 0 && len(w[0]) < maxName {
-					l.module(strings.Trim(from+"."+string(w[0]), "."))
-				}
-			}
-		}
+		})
 	}
 	for i := 0; ; i++ { // runpy.run_module("x.y")
 		n := bytes.Index(data[i:], []byte("run_module"))
@@ -307,14 +471,77 @@ func (l *loader) py(f File) {
 	}
 }
 
+// tailSpan is a part of a file, counted from its end.
+type tailSpan struct{ from, to int }
+
+// imported calls fn with the names in the list after the word "import". The
+// list ends at the first thing that cannot be in one.
+func (l *loader) imported(b []byte, skipped *tailSpan, fn func(string)) {
+	open := false // in parentheses
+	words := 0    // since the last comma
+	for i := 0; i < len(b); {
+		switch c := b[i]; {
+		case c == ' ' || c == '\t' || c == '\f' || open && (c == '\n' || c == '\r'):
+			i++
+		case c == '\\' && i+1 < len(b) && (b[i+1] == '\n' || b[i+1] == '\r'):
+			if i += 2; b[i-1] == '\r' && i < len(b) && b[i] == '\n' {
+				i++
+			}
+		case c == '(' && !open && words == 0:
+			open = true
+			i++
+		case c == '#' && open:
+			// The same comments may follow many lists: b always ends where the
+			// file does, so a place is known by what is left after it.
+			if left := len(b) - i; left <= skipped.from && left > skipped.to {
+				i = len(b) - skipped.to
+				continue
+			}
+			skipped.from = len(b) - i
+			for comment := true; i < len(b) && (comment || b[i] <= ' ' || b[i] == '#'); i++ {
+				comment = b[i] == '#' || comment && b[i] != '\n' && b[i] != '\r'
+			}
+			skipped.to = len(b) - i
+		case c == ',':
+			words = 0
+			i++
+		case isWord(c) || c == '.' || c >= 0x80:
+			start := i
+			for i < len(b) && (isWord(b[i]) || b[i] == '.' || b[i] >= 0x80) {
+				i++
+			}
+			if words++; words == 1 {
+				if l.r.s.expired() {
+					return
+				}
+				if i-start < maxName {
+					fn(string(b[start:i]))
+				}
+			} else if words == 2 && string(b[start:i]) != "as" || words > 3 {
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
 // importedFrom looks at what comes before the word "import". It reports
-// whether that makes it a statement, and the name after "from" if there is one.
-func importedFrom(before []byte) (name string, ok bool) {
-	const space = " \t\\\r\n"
-	// "from x \" may end the line before.
-	b := bytes.TrimRight(before[max(0, len(before)-maxName):], " \t")
-	if len(b) == 0 || b[len(b)-1] == ';' || b[len(b)-1] == ':' || b[len(b)-1] == '\n' && !bytes.HasSuffix(bytes.TrimRight(b, "\r\n"), []byte("\\")) {
-		return "", true
+// whether that makes it a statement, and the name after "from" if there is
+// one. With plain, it may also be a statement without that name: the line
+// before ends in a backslash, which means nothing in a comment.
+func importedFrom(before []byte) (name string, plain, ok bool) {
+	const space = " \t\f\\\r\n"
+	b := bytes.TrimRight(before[max(0, len(before)-maxName):], " \t\f")
+	if len(b) == 0 || b[len(b)-1] == ';' || b[len(b)-1] == ':' {
+		return "", true, true
+	}
+	if last := b[len(b)-1]; last == '\n' || last == '\r' {
+		// "from x \" may end the line before.
+		if !bytes.HasSuffix(bytes.TrimRight(b, "\r\n"), []byte("\\")) {
+			return "", true, true
+		}
+		plain = true
 	}
 	b = bytes.TrimRight(b, space)
 	i := len(b)
@@ -324,37 +551,137 @@ func importedFrom(before []byte) (name string, ok bool) {
 	name = string(b[i:])
 	if b = bytes.TrimRight(b[:i], space); len(b) == i { // "from.x import"
 		if at := strings.IndexByte(name, '.'); at >= 0 && name[:at] == "from" {
-			return name[at:], true
+			return name[at:], plain, true
 		}
-		return "", false
+		return "", plain, plain
 	}
-	return name, name != "" && bytes.HasSuffix(b, []byte("from")) && (len(b) == 4 || !isWord(b[len(b)-5]))
+	if name != "" && bytes.HasSuffix(b, []byte("from")) && (len(b) == 4 || !isWord(b[len(b)-5])) {
+		return name, plain, true
+	}
+	return "", plain, plain
 }
 
 func parentModule(name string) string {
 	return name[:max(0, strings.LastIndexByte(name, '.'))]
 }
 
+// cargo loads the files that Cargo.toml names for the library and commands.
+func (l *loader) cargo(f File) {
+	skip := false
+	for line := range bytes.SplitSeq(f.Data, []byte("\n")) {
+		if l.r.s.expired() {
+			return
+		}
+		if t := bytes.TrimSpace(line); len(t) > 0 && t[0] == '[' {
+			section := strings.Trim(strings.SplitN(string(t[:min(len(t), 100)]), "]", 2)[0], "[ \t")
+			skip = section == "test" || section == "example" || section == "bench"
+		}
+		if !skip {
+			for _, m := range rustRoot.FindAllSubmatch(line, -1) {
+				l.load(path.Clean(string(m[1])), langRust)
+			}
+		}
+	}
+}
+
 func (l *loader) rust(f File) {
 	dir := path.Dir(f.Path)
-	in := dir // the folder of the modules it declares
-	switch base := path.Base(f.Path); base {
-	case "lib.rs", "main.rs", "mod.rs", "build.rs":
-	default:
-		in = path.Join(dir, strings.TrimSuffix(base, ".rs"))
-	}
+	// Modules are next to the file, or in a folder with its name. That depends
+	// on how the file itself is loaded, so both count.
+	bases := []string{dir, path.Join(dir, strings.TrimSuffix(path.Base(f.Path), ".rs"))}
+	inline := map[string]bool{} // modules with their contents in this file
+	var declared []string
 	for _, m := range rustModule.FindAllSubmatchIndex(f.Data, -1) {
-		// Modules for tests are not in the built crate.
-		before := bytes.TrimSpace(f.Data[max(0, m[0]-200):m[0]])
-		if last := before[bytes.LastIndexByte(before, '\n')+1:]; bytes.Contains(last, []byte("cfg(test)")) || bytes.Contains(last, []byte("cfg(all(test")) {
+		name := string(f.Data[m[2]:m[3]])
+		if l.r.s.expired() {
+			return
+		}
+		if f.Data[m[4]] == '{' {
+			if !inline[name] && !onlyForTests(f.Data[:m[0]]) {
+				inline[name] = true
+			}
+		} else if len(l.crate[name]) > 0 && !onlyForTests(f.Data[:m[0]]) {
+			declared = append(declared, name)
+			if len(declared) > 1 && declared[len(declared)-2] == name {
+				declared = declared[:len(declared)-1]
+			}
+		}
+	}
+	for _, name := range declared {
+		if l.again('r', f.Path+"\n"+name) {
 			continue
 		}
-		name := string(f.Data[m[2]:m[3]])
-		l.load(path.Join(in, name+".rs"), langRust)
-		l.load(path.Join(in, name, "mod.rs"), langRust)
+		for _, p := range l.crate[name] {
+			if l.r.s.expired() {
+				return
+			}
+			at := path.Dir(p) // the folder the module is declared for
+			if path.Base(p) == "mod.rs" {
+				at = path.Dir(at)
+			}
+			for _, base := range bases {
+				if inModule(at, base, inline) {
+					l.load(p, langRust)
+				}
+			}
+		}
 	}
 	for _, m := range rustFile.FindAllSubmatch(f.Data, -1) {
 		l.load(path.Join(dir, string(m[1])), langRust)
+	}
+}
+
+// inModule reports a folder that is base, or below it in folders for modules
+// that are written inside another file: mod a { mod b; } is in a/b.rs.
+func inModule(dir, base string, inline map[string]bool) bool {
+	if dir == base {
+		return true
+	}
+	rest := dir
+	if base != "." {
+		var ok bool
+		if rest, ok = strings.CutPrefix(dir, base+"/"); !ok {
+			return false
+		}
+	}
+	for d := range strings.SplitSeq(rest, "/") {
+		if !inline[d] {
+			return false
+		}
+	}
+	return true
+}
+
+// onlyForTests reports whether what comes before a Rust module leaves it out
+// of the crate that is built: #[cfg(test)].
+func onlyForTests(before []byte) bool {
+	b := before[max(0, len(before)-1000):]
+	b = bytes.TrimSpace(b)
+	if bytes.HasSuffix(b, []byte("pub")) {
+		b = b[:len(b)-3]
+	} else if bytes.HasSuffix(b, []byte(")")) {
+		if i := bytes.LastIndex(b, []byte("pub")); i >= 0 {
+			b = b[:i]
+		}
+	}
+	for {
+		b = bytes.TrimSpace(b)
+		// Attributes in comments do not count.
+		start := bytes.LastIndexByte(b, '\n') + 1
+		if i := bytes.Index(b[start:], []byte("//")); i >= 0 {
+			b = b[:start+i]
+			continue
+		}
+		i := bytes.LastIndex(b, []byte("#["))
+		if i < 0 || b[len(b)-1] != ']' {
+			return false
+		}
+		if a := b[i:]; bytes.HasPrefix(a, []byte("#[cfg(test)")) || bytes.HasPrefix(a, []byte("#[cfg(all(test")) {
+			// Not when the line it is on is a comment.
+			start := bytes.LastIndexByte(b[:i], '\n') + 1
+			return !bytes.Contains(b[start:i], []byte("//"))
+		}
+		b = b[:i]
 	}
 }
 
