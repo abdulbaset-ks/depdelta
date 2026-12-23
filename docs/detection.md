@@ -28,11 +28,14 @@ and how that was measured.
    placeholder versions such as `99.9.9`, and more.
 4. Code that runs at install time is tracked: npm `preinstall`/`install`/
    `postinstall` scripts and the files they load, `setup.py`, `build.rs`,
-   `.pth` files, and `binding.gyp`. npm builds a package that has a
+   `.pth` files, and `binding.gyp`. Hooks are followed the way the shell, npm
+   and Node.js do: `node scripts/setup`, `npm run setup`,
+   `cd scripts && node .`. When depdelta cannot tell what a hook runs, it also
+   inspects the code in test, script and documentation folders. npm builds a package that has a
    `binding.gyp` at its root with node-gyp, even without an install script,
    and the command expansions (`<!(cmd)`, `<!@(cmd)`, also with a name
    before the parenthesis, such as `<!pymod_do_main(module)`, which runs a
-   Python module of the package) in it and in the package's other `.gyp` and
+   Python module of the package) and the `action` lists in it and in the package's other `.gyp` and
    `.gypi` files run while it does. An expansion that runs a script of the
    package, a shell or a network command counts as an install hook, and the
    script it runs as install-time code. Lookups that native modules use
@@ -44,7 +47,9 @@ and how that was measured.
    alarm comes from combinations in one place, such as an install script that
    collects environment variables and sends them out. Large bundled files are
    judged in 64 KB regions, so unrelated modules merged by a bundler do not
-   count as "together". Tests, docs, examples and CI scripts are skipped.
+   count as "together". Tests, docs, examples and CI scripts are
+   skipped, unless an install hook runs them or it cannot be known what the
+   hook runs.
 6. For an upgrade, behavior the previous version already had is not reported.
    Two more checks compare the releases themselves:
    - **A dependency nothing uses.** When the new version's manifest
@@ -102,6 +107,14 @@ happens when:
 - the registry does not know the version, or the archive cannot be downloaded;
 - the archive is over 256 MB, damaged, does not match its digest, unpacks to
   over 2 GB or holds more than 100,000 files;
+- file names take more than 32 MB, or one is longer than 4,096 bytes;
+- the archive is made so that package managers may unpack other files than
+  depdelta read, for example with data after its end, two names for one file,
+  or a second directory;
+- a link in an sdist points to a file that was not read;
+- a `binding.gyp` holds code or more than 1,000 commands;
+- an install hook runs a file whose name does not say that it is code, and
+  which has no `#!` line;
 - a code file is over 16 MB, or the package holds more than 128 MB of code
   (tests, docs and examples do not count unless an install script runs them);
 - npm's `package.json` does not parse;
@@ -128,8 +141,10 @@ measurements. Among about 1,800 popular and random legitimate releases, 112
 have a file over 2 MB and 17 have a code file over 2 MB, but the largest code
 file is 12 MB and the most code in one package is 86 MB.
 
-What the limits do not cover: a file whose name does not say that it is code
-is not scanned, whatever its size.
+What the limits do not cover, and no flag tells you about: a file whose name
+does not say that it is code is not scanned unless an install hook runs it,
+and a test or example folder that ordinary code imports is skipped like any
+other.
 
 A NUL byte does not turn a script into a binary file. Node.js and Bun run
 JavaScript with one in a comment or a string, dash ignores it, and Python
@@ -151,25 +166,26 @@ the same kind of archive of the version it replaces.
 
 ## Accuracy
 
-Measured on 2026-12-22 with real malware from the
+Measured on 2026-12-23 with real malware from the
 [Datadog malicious software packages dataset](https://github.com/DataDog/malicious-software-packages-dataset)
 and real legitimate packages downloaded from npm and PyPI.
 
 | Sample | Count | Flagged | Malicious verdict | v0.3.0 (flagged / malicious) |
 |---|---|---|---|---|
-| Malicious npm packages (new) | 378 | 84% | 55% | 84% / 55% |
-| Hijacked npm releases, as a new package | 299 | 86% | 65% | 83% / 64% |
-| Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 75% | 94% / 63% |
+| Malicious npm packages (new) | 378 | 84% | 56% | 84% / 55% |
+| Hijacked npm releases, as a new package | 299 | 86% | 68% | 83% / 64% |
+| Hijacked npm releases, as an upgrade from the good version | 284 | 99% | 78% | 94% / 63% |
 | Malicious PyPI packages (new) | 398 | 87% | 71% | 87% / 71% |
 | Hijacked PyPI releases (new / upgrade) | 16 / 16 | 88% / 81% | 38% / 38% | 88% / 38%, 81% / 38% |
 | Malware samples with no code at all (npm / PyPI) | 23 / 3 | 4% / 0% | 0% / 0% | counted above |
 | Top 300 npm packages (new / upgrade) | 300 / 298 | 0.3% / 0% | 0% / 0% | 0.3% / 0%, 0% / 0% |
 | Top 300 PyPI packages (new / upgrade) | 298 / 293 | 4.0% / 0% | 0% / 0% | 4.0% / 0%, 0.3% / 0% |
-| Less popular npm packages (rank 3,000+, random) | 295 | 1.0% | 0% | 1.0% / 0% |
+| Less popular npm packages (rank 3,000+, random) | 295 | 1.4% | 0% | 1.0% / 0% |
 | Less popular PyPI packages (rank 3,000+, random) | 295 | 5.4% | 0.3% | 5.4% / 0.3% |
 
-Changes since v0.3.0, which no legitimate package in the evaluation is
-flagged for:
+Changes since v0.3.0. One legitimate package in the evaluation, `wd`, is newly
+flagged for them, as suspicious: its install hook leaves out the `.js` of the
+script it runs, so that script was not inspected before.
 
 - An upgrade that adds a dependency nothing in the package uses is
   reported. Most of the gain on hijacked npm upgrades comes from this check,
@@ -184,6 +200,8 @@ flagged for:
   verdict of two hijacked npm releases malicious, whose payload is in a file
   over 2 MB, and ended a false alarm on a PyPI upgrade that was too large to
   read before. No legitimate package in the evaluation is `not-inspected`.
+- More spellings of install hooks are followed. That made the verdict of 18
+  malware samples malicious.
 
 "Flagged" means a malicious or suspicious verdict.
 

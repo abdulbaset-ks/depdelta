@@ -49,6 +49,13 @@ Security:
   unsupported compression or marked as links, a byte order mark or an
   unexpected field type in `package.json`, or characters whose lower case has
   another length.
+- Crafted archives that npm or pip unpack to other files than depdelta read are
+  now read the same way or reported as `not-inspected`. File names in an
+  archive can no longer use up the memory.
+- Install hooks are followed in more spellings (`node scripts/setup`,
+  `npm run setup`, `cd scripts && node setup.js`), and so are the `action`
+  lists of a `binding.gyp`. Code behind a closed comment, a harmless match
+  before the real one, or lookalike letters is found.
 - Lockfiles that are symbolic links or not regular files are refused, in the
   work tree, in commits and on the command line. A pipe or standard input given
   as one of two files is still read. Errors about a lockfile no longer quote
@@ -59,6 +66,15 @@ Security:
 - The GitHub Action only updates a comment written by its own account, and
   rejects revisions that start with `-` or hold control characters.
 - Several scans took time that grew with the square of the file size.
+
+Speed:
+
+- Scanning the same packages takes 3.2 to 8.6 times less processor time than
+  0.4.0 and 2.6 to 11 times less memory in our benchmark of four projects,
+  thanks to a faster decompressor and a search for all keywords in one pass.
+- **A run can still take longer than before**, since more is downloaded:
+  archives between 64 and 256 MB, and wheels. A change with many very large
+  packages took 188 seconds instead of 40 on a 20 MB/s connection.
 
 Checks that did not happen no longer pass (**this can fail builds that passed
 before**):
