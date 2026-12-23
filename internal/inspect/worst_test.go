@@ -46,7 +46,12 @@ func slowTexts(n int) map[string][]File {
 	for i := range n / 40 {
 		scripts[fmt.Sprintf("a%d", i)] = "run-s a*"
 	}
+	var deep []File
+	for i := range n / 4000 {
+		deep = append(deep, files(fmt.Sprintf("%d/%sa.js", i, strings.Repeat("n/", 2000)), "x")...)
+	}
 	return map[string][]File{
+		"deep folders":        deep,
 		"one keyword":         js(rep("child_process ")),
 		"all keywords":        js(words.String()),
 		"all keywords, py":    files("a.py", words.String()),

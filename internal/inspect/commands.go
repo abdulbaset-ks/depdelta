@@ -37,9 +37,14 @@ func newRunner(s *scanner, files []File) *runner {
 		base := path.Base(f.Path)
 		r.bases[base] = true
 		r.bases[strings.TrimSuffix(base, path.Ext(base))] = true
-		for d, n := path.Dir(f.Path), 0; d != "." && !r.folders[d] && n < 100; d, n = path.Dir(d), n+1 {
+		for d, n := f.Path, 0; n < 100; n++ {
+			i := strings.LastIndexByte(d, '/')
+			if i < 0 || r.folders[d[:i]] {
+				break
+			}
+			d = d[:i]
 			r.folders[d] = true
-			r.bases[path.Base(d)] = true
+			r.bases[d[strings.LastIndexByte(d, '/')+1:]] = true
 		}
 	}
 	return r
