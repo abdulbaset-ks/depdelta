@@ -86,11 +86,6 @@ var (
 	assignment = regexp.MustCompile(`^[A-Za-z_]\w*=`)
 	// startFolder is the folder that commands start in, written as a variable.
 	startFolder = regexp.MustCompile(`(?i)^(?:\$PWD|\$\{PWD\}|\$INIT_CWD|\$\{INIT_CWD\}|%CD%|%INIT_CWD%|<\(module_root_dir\)|<\(DEPTH\))[/\\]+`)
-	// commandText finds what may be a command in the text of a script.
-	commandText = regexp.MustCompile(`(?:^|[\s;&|("'\x60])((?:node|nodejs|bun|deno|tsx|ts-node|sh|bash|zsh|python3?|py|npm|pnpm|yarn|npx)\s[^"'\x60\n]+)`)
-	// pathParts finds strings that are put together to a path, as in
-	// path.join(__dirname, "scripts", "setup.js").
-	pathParts = regexp.MustCompile(`['"\x60][\w@./-]+['"\x60](?:\s*,\s*['"\x60][\w@./-]+['"\x60])+`)
 )
 
 const (
@@ -590,38 +585,107 @@ func (r *runner) code(data []byte, dir string) {
 			}
 		}
 	}
-	for rest := data; !r.s.expired(); {
-		m := localRef.FindSubmatchIndex(rest)
-		if m == nil {
-			break
+	r.strings(data, func(parts [][]byte) {
+		for _, p := range parts {
+			if bytes.ContainsAny(p, "/.") { // else a word, not a path
+				ref(string(p))
+			}
 		}
-		name := rest[m[2]:m[3]]
-		if m[4] >= 0 {
-			name = rest[m[2]:m[5]]
+		// Strings that are put together to a path, as in
+		// path.join(__dirname, "scripts", "setup.js").
+		if len(parts) > 1 {
+			ref(path.Clean(string(bytes.Join(parts, []byte("/")))))
 		}
-		if m[4] >= 0 || bytes.ContainsAny(name, "/.") { // else a word, not a path
-			ref(string(name))
-		}
-		rest = rest[m[1]:]
-	}
-	for _, m := range pathParts.FindAll(data, -1) {
-		if r.s.expired() {
-			return
-		}
-		var parts []string
-		for _, p := range bytes.Split(m, []byte(",")) {
-			parts = append(parts, string(bytes.Trim(bytes.TrimSpace(p), "'\"`")))
-		}
-		ref(path.Join(parts...))
-	}
-	for _, m := range commandText.FindAllSubmatch(data, -1) {
-		if r.s.expired() {
-			return
-		}
-		r.line(string(m[1]), "", 1)
+	})
+	r.commands(data, func(cmd string) {
+		r.line(cmd, "", 1)
 		if dir != "" {
-			r.line(string(m[1]), dir, 1)
+			r.line(cmd, dir, 1)
 		}
+	})
+}
+
+// Bytes in the names of files, and those a command in a text can follow.
+var pathByte, beforeCommand = func() (p, b [256]bool) {
+	for c := range 256 {
+		p[c] = isAlnum(byte(c)) || strings.IndexByte("_@./-", byte(c)) >= 0
+		b[c] = strings.IndexByte(" \t\r\n\f;&|(\"'`", byte(c)) >= 0
+	}
+	return p, b
+}()
+
+func isQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }
+
+// strings calls fn with the strings in a text that may be paths. Those with
+// only commas between them come together.
+func (r *runner) strings(data []byte, fn func(parts [][]byte)) {
+	var parts [][]byte
+	for i := 0; i < len(data); i++ {
+		if !isQuote(data[i]) {
+			continue
+		}
+		start := i + 1
+		for i = start; i < len(data) && pathByte[data[i]]; i++ {
+		}
+		if i == start || i == len(data) || data[i] != data[start-1] {
+			i-- // it may start another string
+			if len(parts) > 0 {
+				fn(parts)
+				parts = parts[:0]
+			}
+			continue
+		}
+		if parts = append(parts, data[start:i]); len(parts) < 50 {
+			next, comma := i+1, false
+			for next < len(data) && (data[next] <= ' ' || data[next] == ',' && !comma) {
+				comma = comma || data[next] == ','
+				next++
+			}
+			if comma && next < len(data) && isQuote(data[next]) {
+				i = next - 1
+				if next+1 < len(data) && pathByte[data[next+1]] {
+					continue
+				}
+			}
+		}
+		if r.s.expired() {
+			return
+		}
+		fn(parts)
+		parts = parts[:0]
+	}
+	if len(parts) > 0 {
+		fn(parts)
+	}
+}
+
+// inText are the programs whose commands are looked for in code.
+var inText = map[string]bool{
+	"node": true, "nodejs": true, "bun": true, "deno": true, "tsx": true, "ts-node": true, "sh": true, "bash": true, "zsh": true,
+	"python": true, "python3": true, "py": true, "npm": true, "pnpm": true, "yarn": true, "npx": true,
+}
+
+// commands calls fn with what may be a command in a text, up to a quote or
+// the end of the line.
+func (r *runner) commands(data []byte, fn func(string)) {
+	for i := 0; i < len(data); i++ {
+		if i > 0 && !beforeCommand[data[i-1]] || data[i] < 'b' || data[i] > 'z' {
+			continue
+		}
+		end := i
+		for end < len(data) && end-i < 8 && (isAlnum(data[end]) || data[end] == '-') {
+			end++
+		}
+		if end == len(data) || data[end] != ' ' && data[end] != '\t' || !inText[string(data[i:end])] {
+			continue
+		}
+		start := i
+		for i = end; i < len(data) && data[i] != '\n' && !isQuote(data[i]); i++ {
+		}
+		if r.s.expired() {
+			return
+		}
+		fn(string(data[start:i]))
 	}
 }
 

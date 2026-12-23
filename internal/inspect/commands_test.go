@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"slices"
@@ -139,5 +140,21 @@ func TestHookThatCannotBeFollowed(t *testing.T) {
 		if got := slices.ContainsFunc(fs, func(f Finding) bool { return f.File == "scripts/x.js" }); got != want {
 			t.Errorf("%s: scripts/x.js inspected = %v, want %v", hook, got, want)
 		}
+	}
+}
+
+func TestPathsAndCommandsInCode(t *testing.T) {
+	var got []string
+	r := newRunner(&scanner{ctx: t.Context()}, nil)
+	r.strings([]byte(`x('a', "b/c.js" , 'd'); y('e' + 'f'); z('g','h i','j', '') + k("l`+"`m.js`"), func(parts [][]byte) {
+		got = append(got, string(bytes.Join(parts, []byte("+"))))
+	})
+	if want := []string{"a+b/c.js+d", "e", "f", "g", "j", "m.js"}; !slices.Equal(got, want) {
+		t.Errorf("strings: %q, want %q", got, want)
+	}
+	got = nil
+	r.commands([]byte("exec('node a.js --b'); // xnode c\nsh -c d\nnpm run e`nodes f`node-gyp g(python3 h"), func(cmd string) { got = append(got, cmd) })
+	if want := []string{"node a.js --b", "sh -c d", "npm run e", "python3 h"}; !slices.Equal(got, want) {
+		t.Errorf("commands: %q, want %q", got, want)
 	}
 }

@@ -458,8 +458,6 @@ func (s *scanner) missFile(f File) {
 var (
 	npmVersion     = regexp.MustCompile(`"version"\s*:\s*"v?(\d+)\.`)
 	pkgInfoVersion = regexp.MustCompile(`(?m)^Version:\s*v?(\d+)\.`)
-	// localRef finds relative paths of code files in source text.
-	localRef = regexp.MustCompile(`['"\x60](\.{0,2}/?[\w@.-][\w@./-]*?)(\.(?:c?js|mjs|py|sh))?['"\x60]`)
 )
 
 // version flags placeholder versions such as 99.9.9 or 172.0.0: attackers
