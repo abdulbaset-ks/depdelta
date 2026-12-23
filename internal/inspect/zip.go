@@ -42,7 +42,7 @@ func (c *collector) zipEnd(r io.ReaderAt, size int64) error {
 			same = (files == 1<<16-1 || files == u64(large[32:])) &&
 				(dirSize == 1<<32-1 || dirSize == u64(large[40:])) &&
 				(dirAt == 1<<32-1 || dirAt == u64(large[48:]))
-			files, dirSize, dirAt = u64(large[32:]), u64(large[40:]), u64(large[48:])
+			dirSize, dirAt = u64(large[40:]), u64(large[48:])
 		}
 		if !same {
 			c.odd("two directories", "")
