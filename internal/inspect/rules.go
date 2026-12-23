@@ -3,6 +3,7 @@ package inspect
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -373,7 +374,7 @@ func Scan(files []File) []Finding {
 // to scan whole, a manifest that does not parse, or the rest of the package
 // when ctx ends first.
 func Inspect(ctx context.Context, c *Contents) (findings []Finding, missed []string) {
-	s := &scanner{ctx: ctx, eco: c.Ecosystem, installFiles: map[string]int{}, runsAs: map[string]lang{}, missed: append([]string(nil), c.Missed...)}
+	s := &scanner{ctx: ctx, eco: c.Ecosystem, known: c.Known, installFiles: map[string]int{}, runsAs: map[string]lang{}, loaded: map[string]bool{}, missed: append([]string(nil), c.Missed...)}
 	s.scan(c.Files)
 	if s.stopped {
 		s.miss("the inspection ran out of time")
@@ -404,6 +405,7 @@ func (s *scanner) scan(files []File) {
 	}
 	s.nativeBuild(files, r)
 	r.follow()
+	s.loadedCode(r, files)
 	s.entryPoints(files)
 	s.dependencyUse(files)
 	for _, f := range files {
@@ -417,9 +419,11 @@ func (s *scanner) scan(files []File) {
 type scanner struct {
 	ctx          context.Context
 	eco          lockfile.Ecosystem // empty when unknown
+	known        *Known
 	findings     []Finding
 	installFiles map[string]int  // how far from an install hook a file that it runs is, from 1
 	runsAs       map[string]lang // files that run as another language than their name says
+	loaded       map[string]bool // files that run in ordinary use although their name says otherwise
 	queue        []string        // install files that were not followed yet
 	lost         bool            // an install hook runs something that was not found
 	seen         map[string]bool
@@ -736,19 +740,41 @@ func (s *scanner) file(f File) {
 			s.add(Finding{Rule: RuleInstallHook, File: f.Path, Snippet: "setup.py overrides install commands (cmdclass)", InstallTime: true})
 		}
 	}
-	if !install && level == 0 && !s.lost && (isAuxiliary(f.Path) || l == langShell) {
-		// Tests, docs and examples do not run when the package is used, and
-		// shell scripts only matter when an install hook starts them.
+	if !install && level == 0 && !s.lost && !s.loaded[f.Path] && (isAuxiliary(f.Path) || l == langShell) {
+		// Tests, docs and examples do not run when the package is used, unless
+		// its code loads them, and shell scripts only matter when an install
+		// hook starts them or they are a command of the package.
 		return
 	}
 	if cutShort(f) {
 		s.missFile(f)
 	}
+	marks, ok := s.known.get(f, l)
+	if !ok {
+		if marks = s.search(f, l); !s.stopped {
+			s.known.put(f, l, marks)
+		}
+	}
+	for _, m := range marks {
+		s.add(Finding{Rule: m.rule, File: f.Path, Line: m.line, Snippet: m.snippet, InstallTime: install, Region: m.region})
+	}
+}
+
+// mark is a place in a file where a rule matches.
+type mark struct {
+	rule         Rule
+	line, region int
+	snippet      string
+}
+
+// search finds what the rules look for in a file. The result only depends on
+// the file's path and content and on the language.
+func (s *scanner) search(f File, l lang) (marks []mark) {
 	text := f.Data
 	lines := newLineIndex(text)
 	add := func(rule Rule, off int) {
 		line, snippet := lines.at(off)
-		s.add(Finding{Rule: rule, File: f.Path, Line: line, Snippet: snippet, InstallTime: install, Region: off / RegionSize})
+		marks = append(marks, mark{rule, line, off / RegionSize, snippet})
 	}
 	set := searches[l]()
 	fold := foldText(text)
@@ -756,7 +782,7 @@ func (s *scanner) file(f File) {
 		add(set.patterns[m.pattern].rule, fold.place(m.off))
 	}
 	if s.expired() {
-		return
+		return marks
 	}
 	if l == langJS {
 		if off, n := countObfuscatorIdents(text); n >= 40 {
@@ -777,6 +803,35 @@ func (s *scanner) file(f File) {
 	if off := findMoneroAddress(text); off >= 0 {
 		add(RuleMiner, off)
 	}
+	return marks
+}
+
+// Known remembers what was found in files, for archives that share many. It
+// is for use by one goroutine at a time.
+type Known struct{ files map[knownFile][]mark }
+
+type knownFile struct {
+	path string
+	lang lang
+	data [sha256.Size]byte
+}
+
+func (k *Known) get(f File, l lang) ([]mark, bool) {
+	if k == nil {
+		return nil, false
+	}
+	marks, ok := k.files[knownFile{f.Path, l, sha256.Sum256(f.Data)}]
+	return marks, ok
+}
+
+func (k *Known) put(f File, l lang, marks []mark) {
+	if k == nil || len(f.Data) < 200 || len(k.files) > 100_000 {
+		return
+	}
+	if k.files == nil {
+		k.files = map[knownFile][]mark{}
+	}
+	k.files[knownFile{f.Path, l, sha256.Sum256(f.Data)}] = marks
 }
 
 // findMoneroAddress finds a quoted Monero wallet address: 95 base58

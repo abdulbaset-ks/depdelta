@@ -44,8 +44,8 @@ func parseWheel(name string) wheel {
 	return w
 }
 
-// pickWheels returns every wheel of a small release, and otherwise one for
-// each system: the wheel for its most common processor and newest Python.
+// pickWheels returns the wheels to read first: every one of a small release,
+// and otherwise one for each system: the wheel for its most common processor and newest Python.
 // Room that is left goes to further pure Python wheels.
 func pickWheels(files []pypiFile) []pypiFile {
 	if len(files) <= maxWheels {

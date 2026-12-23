@@ -135,10 +135,14 @@ func TestHookThatCannotBeFollowed(t *testing.T) {
 		"npx only-allow pnpm":      false,
 		"prebuild-install || true": false,
 	} {
-		fs := Scan(files("package.json", `{"scripts":{"postinstall":"`+hook+`"}}`, "index.js", "", "scripts/x.js", "require('child_process')",
+		fs := Scan(files("package.json", `{"scripts":{"postinstall":"`+hook+`"}}`, "index.js", "", "scripts/x.js", "require('child_process')", "scripts/y.js", "require('child_process')",
 			"1.js", "require('./2')", "2.js", "require('./3')", "3.js", "require('./4')", "4.js", "require('./5')", "5.js", "require('./scripts/x')"))
-		if got := slices.ContainsFunc(fs, func(f Finding) bool { return f.File == "scripts/x.js" }); got != want {
-			t.Errorf("%s: scripts/x.js inspected = %v, want %v", hook, got, want)
+		file := "scripts/y.js"
+		if hook == "node 1.js" {
+			file = "scripts/x.js"
+		}
+		if got := slices.ContainsFunc(fs, func(f Finding) bool { return f.File == file }); got != want {
+			t.Errorf("%s: "+file+" inspected = %v, want %v", hook, got, want)
 		}
 	}
 }

@@ -57,6 +57,8 @@ type Contents struct {
 	// Missed says what could not be read, in plain words. When it is not
 	// empty, a clean scan of Files does not mean a clean package.
 	Missed []string
+	// Known, when set, saves scanning a file again that another archive had.
+	Known *Known
 
 	buffers []*[]byte
 }
@@ -141,6 +143,7 @@ type collector struct {
 	out                *Contents
 	lim                Limits
 	code, other, files int64
+	auxiliary          int64
 	names, linked      int64
 	head               [sniffLen]byte
 	free               []byte          // rest of the buffer small files share
@@ -244,7 +247,8 @@ func (c *collector) add(name string, size int64, r io.Reader) error {
 	case classCode:
 		limit, total, max = c.lim.MaxCode, &c.code, c.lim.MaxTotalCode
 	case classAuxile:
-		limit = c.lim.MaxCode
+		// Not from the room for data files: ordinary code may load these.
+		limit, total = c.lim.MaxCode, &c.auxiliary
 	}
 	// A file that does not fit is kept without its data. The scanner
 	// reports it if it is one it would have scanned.

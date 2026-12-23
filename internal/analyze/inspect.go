@@ -239,7 +239,7 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 		if n := len(partial) - 5; n > 0 {
 			partial = append(partial[:5], fmt.Sprintf("and %d more", n))
 		}
-		notes = append(notes, "only one wheel for each system was inspected of PyPI releases with many: "+strings.Join(partial, ", "))
+		notes = append(notes, "there was no time to inspect every wheel of PyPI releases with many: "+strings.Join(partial, ", "))
 	}
 	return out, notes
 }
@@ -274,9 +274,9 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 	}()
 	ctx, cancel := context.WithTimeout(ctx, maxInspectTime)
 	defer cancel()
-	read := map[string]scannedArchive{}
+	read, known := map[string]scannedArchive{}, &inspect.Known{}
 	rel, err := reg.Fetch(ctx, p, func(a registry.Archive, r io.Reader) {
-		read[a.Name] = scanArchive(ctx, p.Ecosystem, a, r)
+		read[a.Name] = scanArchive(ctx, p.Ecosystem, a, r, known)
 	})
 	if err != nil {
 		return &scanned{err: err}
@@ -310,7 +310,7 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 
 // scanArchive inspects an archive while it downloads. Its result must not be
 // used before the archive's digest is verified.
-func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive, r io.Reader) scannedArchive {
+func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive, r io.Reader, known *inspect.Known) scannedArchive {
 	out := scannedArchive{name: a.Name, platform: a.Platform}
 	var c *inspect.Contents
 	if ra, ok := r.(registry.Ranged); ok {
@@ -330,6 +330,9 @@ func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive
 	}
 	if inspectHook != nil {
 		inspectHook("scan")
+	}
+	if a.Zip { // the wheels of a release mostly hold the same files
+		c.Known = known
 	}
 	out.findings, out.missed = inspect.Inspect(ctx, c)
 	c.Release()

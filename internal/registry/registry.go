@@ -33,10 +33,13 @@ const (
 // for one platform are often over 100 MB.
 const MaxArchive = 256 << 20
 
-// maxWheels bounds the wheels downloaded per PyPI release. A release has one
-// for every platform and Python version, up to a hundred, that hold the same
-// Python code next to different binaries.
+// maxWheels is how many wheels of a PyPI release are read in any case. A
+// release has one for every platform and Python version, up to a hundred,
+// that should hold the same Python code next to different binaries.
 const maxWheels = 4
+
+// moreWheels is the time after which no further wheel of a release is read.
+var moreWheels = time.Minute
 
 // ErrUnsupported means the ecosystem has no archive to inspect here.
 var ErrUnsupported = errors.New("ecosystem not supported")
@@ -67,6 +70,7 @@ type Archive struct {
 	sha256 string // hex
 	sha512 string // base64
 	size   int64  // when the registry says so (PyPI)
+	more   bool   // a wheel beyond maxWheels
 }
 
 // Source is the Platform of a source distribution, and of the one archive
@@ -118,7 +122,13 @@ func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Arc
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	for i := range r.Archives {
+		if r.Archives[i].more && time.Since(start) > moreWheels {
+			r.WheelsRead -= len(r.Archives) - i
+			r.Archives = r.Archives[:i]
+			break
+		}
 		if a := &r.Archives[i]; a.Err == nil {
 			a.Err = c.download(ctx, *a, read)
 			if errors.Is(a.Err, httpx.ErrNotFound) {
@@ -277,10 +287,19 @@ func (c *Client) pypi(ctx context.Context, p lockfile.Package) (*Release, error)
 		}
 	}
 	r.Wheels = len(wheels)
-	wheels = pickWheels(wheels)
 	r.WheelsRead = len(wheels)
-	for _, f := range wheels {
+	picked := pickWheels(wheels)
+	first := map[string]bool{}
+	for _, f := range picked {
+		first[f.Filename] = true
 		r.Archives = append(r.Archives, f.archive())
+	}
+	for _, f := range wheels {
+		if !first[f.Filename] {
+			a := f.archive()
+			a.more = true
+			r.Archives = append(r.Archives, a)
+		}
 	}
 	if len(r.Archives) == 0 {
 		return nil, errors.New("no source or wheel archive on PyPI")

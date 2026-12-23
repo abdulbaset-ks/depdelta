@@ -42,8 +42,11 @@ Security:
   against the closest version it replaces. The same goes for the publish
   date, license and deprecation checks. With several new versions, JSON lists
   each under `versions`, and notes name the version they are about.
-- PyPI wheels are inspected next to the source archive: all of them when a
-  release has up to four, otherwise one per system.
+- PyPI wheels are inspected next to the source archive, all of them unless
+  that takes over a minute. Of a large wheel only the code is downloaded.
+- Code in folders named like tests, examples or scripts is inspected when the
+  package uses it: when ordinary code imports it, or when it is the main file,
+  an export or a command. Commands without a file extension are inspected too.
 - Payloads can no longer hide from the inspection behind a second top-level
   folder in an npm archive, tar entries of an unusual type, zip entries with
   unsupported compression or marked as links, a byte order mark or an
@@ -69,12 +72,15 @@ Security:
 
 Speed:
 
-- Scanning the same packages takes 3.2 to 8.6 times less processor time than
-  0.4.0 and 2.6 to 11 times less memory in our benchmark of four projects,
-  thanks to a faster decompressor and a search for all keywords in one pass.
-- **A run can still take longer than before**, since more is downloaded:
-  archives between 64 and 256 MB, and wheels. A change with many very large
-  packages took 188 seconds instead of 40 on a 20 MB/s connection.
+- Three of our four test projects finish 1.4 to 2.5 times faster than with
+  0.4.0, downloads included, although more is inspected. Decompression and the
+  search for keywords are faster, the version a new one replaces is only
+  downloaded when it can make a difference, and of a large wheel only the code
+  is downloaded.
+- **Some runs take longer than before**, since files are inspected that 0.4.0
+  left out: 24 instead of 16 seconds for a change with 22 programs of 60 to
+  170 MB from npm, and 43 instead of 29 for 200 new PyPI packages, of which
+  every wheel is read.
 
 Checks that did not happen no longer pass (**this can fail builds that passed
 before**):

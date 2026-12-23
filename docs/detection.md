@@ -52,8 +52,9 @@ and how that was measured.
    collects environment variables and sends them out. Large bundled files are
    judged in 64 KB regions, so unrelated modules merged by a bundler do not
    count as "together". Tests, docs, examples and CI scripts are
-   skipped, unless an install hook runs them or it cannot be known what the
-   hook runs.
+   skipped, unless an install hook runs them, it cannot be known what the
+   hook runs, or the package itself uses them: its ordinary code imports them,
+   or they are its main file, an export or a command.
 6. For an upgrade, behavior the previous version already had is not reported.
    The previous version is only downloaded when it can make a difference: when
    the new one does something worth reporting, or has a dependency or a
@@ -149,9 +150,10 @@ have a file over 2 MB and 17 have a code file over 2 MB, but the largest code
 file is 12 MB and the most code in one package is 86 MB.
 
 What the limits do not cover, and no flag tells you about: a file whose name
-does not say that it is code is not scanned unless an install hook runs it,
-and a test or example folder that ordinary code imports is skipped like any
-other.
+does not say that it is code is not scanned unless an install hook runs it or it
+is a command of the package with a `#!` line, and a file in a test or example
+folder is not scanned when the package loads it by a name that it puts together
+while it runs, or when only another package loads it.
 
 A NUL byte does not turn a script into a binary file. Node.js and Bun run
 JavaScript with one in a comment or a string, dash ignores it, and Python
@@ -164,11 +166,11 @@ UTF-16, which Bun and PowerShell read, is converted first.
 ### Wheels
 
 A PyPI release can have a hundred wheels, one for each system, processor and
-Python version. depdelta inspects all of them when there are up to four.
-Otherwise it inspects one for each of Linux, Windows, macOS and "any" (pure
-Python), choosing the most common processor and the newest Python version, and
-a note in the report says how many were left out. A payload that is only in one of
-the wheels left out is not seen. Each archive is judged on its own, against
+Python version. depdelta inspects all of them. It starts with one for each of
+Linux, Windows, macOS and "any" (pure Python), for the most common processor and
+the newest Python version. When a release takes over a minute, the rest is left
+out, and a note in the report says how many; a payload that is only in one of
+those is not seen. Each archive is judged on its own, against
 the same kind of archive of the version it replaces.
 
 ## Accuracy

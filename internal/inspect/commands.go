@@ -547,12 +547,7 @@ func (r *runner) mark(p string, l lang) {
 	if known := langOf(p); known == langNone {
 		switch ext := path.Ext(p); {
 		case l == langNone && bytes.HasPrefix(f.Data, []byte("#!")):
-			line, _, _ := bytes.Cut(f.Data, []byte("\n"))
-			for _, w := range strings.FieldsFunc(string(line[2:]), func(c rune) bool { return c == ' ' || c == '/' || c == '\r' }) {
-				if i, ok := interpreter(w); ok {
-					l = i
-				}
-			}
+			l = shebang(f.Data)
 		case ext == ".json" || ext == ".node" || ext == ".wasm":
 			return
 		}

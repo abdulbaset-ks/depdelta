@@ -472,10 +472,12 @@ Notes:
 3. License, publish date and deprecation come from
    [deps.dev](https://deps.dev). Install scripts come from the npm lockfile
    itself.
-4. For npm, PyPI and crates.io, each new version and the version it replaces
-   are downloaded from the registry, checked against the registry's digest and
-   read without unpacking them to disk; nothing is installed or run. For PyPI
-   that is the source archive and up to four wheels. Rules look for behaviors and,
+4. For npm, PyPI and crates.io, each new version, and the version it replaces
+   when that can make a difference, is downloaded from the registry and read
+   without unpacking it to disk; nothing is installed or run. For PyPI that is
+   the source archive and every wheel. Archives are checked against the
+   registry's digest, except for large wheels, of which only the code is
+   downloaded. Rules look for behaviors and,
    more importantly, combinations of them in one place (reading environment
    variables *and* sending data out from an install script). Behavior the
    previous version already had is not reported. An upgrade that adds a
@@ -495,8 +497,8 @@ Only package names and versions are sent to these services, never your code.
   inspected (Go runs no code at install time).
 - Inspection covers up to 200 new package versions per run, archives up to
   256 MB and three minutes per version. What goes over is flagged
-  `not-inspected`. A PyPI release with more than four wheels has one per
-  system inspected, which a note in the report says.
+  `not-inspected`. When a PyPI release has so many wheels that reading them
+  takes over a minute, the rest is left out, which a note in the report says.
 - A lockfile that is a symbolic link, or not a regular file, is refused. A pipe
   or `/dev/stdin` given as one of two files is read.
 - An entry that depdelta cannot make sense of is listed with the range or
