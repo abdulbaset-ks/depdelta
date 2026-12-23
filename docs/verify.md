@@ -5,8 +5,8 @@ Every release on the
 by the [release workflow](../.github/workflows/release.yml) from the tagged
 commit, on a GitHub-hosted runner. Each release has:
 
-- one archive per platform, for example `depdelta_0.4.0_linux_amd64.tar.gz`
-  or `depdelta_0.4.0_windows_amd64.zip`;
+- one archive per platform, for example `depdelta_0.5.0_linux_amd64.tar.gz`
+  or `depdelta_0.5.0_windows_amd64.zip`;
 - `checksums.txt`, the SHA-256 of every archive;
 - a signed build provenance attestation for every archive and for
   `checksums.txt`, made with
@@ -27,7 +27,7 @@ folder, then:
 sha256sum --ignore-missing -c checksums.txt
 
 # macOS (pick out the line for your file)
-grep ' depdelta_0.4.0_darwin_arm64.tar.gz$' checksums.txt | shasum -a 256 -c
+grep ' depdelta_0.5.0_darwin_arm64.tar.gz$' checksums.txt | shasum -a 256 -c
 ```
 
 On Linux, `--ignore-missing` skips the archives you did not download. You
@@ -38,7 +38,7 @@ On Windows, in PowerShell, compare the hash by eye with the line for your file
 in `checksums.txt`:
 
 ```powershell
-Get-FileHash .\depdelta_0.4.0_windows_amd64.zip -Algorithm SHA256
+Get-FileHash .\depdelta_0.5.0_windows_amd64.zip -Algorithm SHA256
 ```
 
 A checksum alone only proves the archive matches `checksums.txt`. If both
@@ -51,7 +51,7 @@ This needs the [GitHub CLI](https://cli.github.com/) 2.49 or newer. Signed in
 to `gh` is enough; no special access is needed for a public repository.
 
 ```sh
-gh attestation verify depdelta_0.4.0_linux_amd64.tar.gz --repo abdulbaset-ks/depdelta
+gh attestation verify depdelta_0.5.0_linux_amd64.tar.gz --repo abdulbaset-ks/depdelta
 ```
 
 To check every file you downloaded, including `checksums.txt`:
@@ -70,7 +70,7 @@ use it.
 To be stricter, also require the exact workflow file:
 
 ```sh
-gh attestation verify depdelta_0.4.0_linux_amd64.tar.gz \
+gh attestation verify depdelta_0.5.0_linux_amd64.tar.gz \
   --repo abdulbaset-ks/depdelta \
   --signer-workflow abdulbaset-ks/depdelta/.github/workflows/release.yml
 ```
