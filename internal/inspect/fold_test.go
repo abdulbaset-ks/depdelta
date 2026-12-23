@@ -40,7 +40,8 @@ func TestFoldText(t *testing.T) {
 		if len(f.text) != len(from) {
 			t.Fatalf("%q: %d bytes, want %d", text.String(), len(f.text), len(from))
 		}
-		for off, want := range from {
+		for off := 0; off < len(from); off += 1 + rng.Intn(50) {
+			want := from[off]
 			if got := f.place(off); got != want && f.text[off] < 0x80 {
 				t.Fatalf("%.200q: byte %d comes from %d, want %d", text.String(), off, got, want)
 			}

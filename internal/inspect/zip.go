@@ -32,13 +32,20 @@ func (c *collector) zipEnd(r io.ReaderAt, size int64) error {
 	}
 	files, dirSize, dirAt := uint64(binary.LittleEndian.Uint16(end[10:])), uint64(u32(end[12:])), uint64(u32(end[16:]))
 	pos := uint64(size) - uint64(len(end))
-	large := files == 1<<16-1 || dirSize == 1<<32-1 || dirAt == 1<<32-1
 	if at >= 20 && bytes.HasPrefix(tail[at-20:], []byte("PK\x06\x07")) {
-		if !large || at < 76 || !bytes.HasPrefix(tail[at-76:], []byte("PK\x06\x06")) ||
-			binary.LittleEndian.Uint64(tail[at-12:]) != pos-76 {
+		// Records for large archives. Python uses them whenever they are
+		// there, Go when a number did not fit, so they must say the same.
+		u64 := binary.LittleEndian.Uint64
+		same := at >= 76 && bytes.HasPrefix(tail[at-76:], []byte("PK\x06\x06")) && u64(tail[at-12:]) == pos-76
+		if same {
+			large := tail[at-76:]
+			same = (files == 1<<16-1 || files == u64(large[32:])) &&
+				(dirSize == 1<<32-1 || dirSize == u64(large[40:])) &&
+				(dirAt == 1<<32-1 || dirAt == u64(large[48:]))
+			files, dirSize, dirAt = u64(large[32:]), u64(large[40:]), u64(large[48:])
+		}
+		if !same {
 			c.odd("two directories", "")
-		} else {
-			dirSize, dirAt = binary.LittleEndian.Uint64(tail[at-36:]), binary.LittleEndian.Uint64(tail[at-28:])
 		}
 		pos -= 76
 	}

@@ -243,12 +243,23 @@ func TestUnusualZipArchives(t *testing.T) {
 		return buf.Bytes()
 	}
 
+	// The same directory twice is fine.
+	same := bytes.Clone(plain[:end(plain)])
+	at, dir = len(same), bytes.Index(same, []byte("PK\x01\x02"))
+	same = append(same, two[rec:rec+76]...)
+	for i, v := range []int{1, 1, at - dir, dir} {
+		binary.LittleEndian.PutUint64(same[at+24+8*i:], uint64(v))
+	}
+	binary.LittleEndian.PutUint64(same[at+64:], uint64(at))
+	same = append(same, plain[end(plain):]...)
+
 	tests := []struct {
 		name string
 		data []byte
 		want string
 	}{
 		{"usual", plain, ""},
+		{"directory in two forms", same, ""},
 		{"usual comment", func() []byte {
 			b := append(bytes.Clone(plain), "hello"...)
 			b[end(b)+20] = 5
@@ -270,6 +281,24 @@ func TestUnusualZipArchives(t *testing.T) {
 				t.Errorf("missed %q, want %q; files %q", missed, tt.want, paths(c))
 			}
 		})
+	}
+}
+
+// A size that does not fit a signed number must not stop the inspection.
+func TestZipSizes(t *testing.T) {
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	h := &zip.FileHeader{Name: "p/a.py", UncompressedSize64: 1 << 63}
+	if _, err := w.CreateRaw(h); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Create("p/b.py"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	c := ReadZip(bytes.NewReader(buf.Bytes()), int64(buf.Len()), lockfile.PyPI, DefaultLimits)
+	if len(c.Missed) != 1 || !strings.Contains(c.Missed[0], "a.py cannot be unpacked") || !slices.Contains(paths(c), "b.py") {
+		t.Errorf("missed %q, files %q", c.Missed, paths(c))
 	}
 }
 
@@ -295,10 +324,10 @@ func TestLongNames(t *testing.T) {
 func TestProgramAfterMuchText(t *testing.T) {
 	lim := Limits{MaxCode: 1000, MaxFile: 100, MaxTotalCode: 2500, MaxTotal: 50, MaxFiles: 10, MaxRead: 1 << 20}
 	c := ReadTar(bytes.NewReader(gzipped(rawTar(
-		rawEntry{name: "p/readme.md", body: strings.Repeat("x", 60)},
-		rawEntry{name: "p/run", body: "\x7fELF" + strings.Repeat("\x00", 600)},
+		rawEntry{name: "p/data.json", body: strings.Repeat("x", 45)},
+		rawEntry{name: "p/run.json", body: "\x7fELF" + strings.Repeat("\x00", 600)},
 	))), lockfile.Npm, lim)
-	i := slices.Index(paths(c), "run")
+	i := slices.Index(paths(c), "run.json")
 	if i < 0 || !bytes.HasPrefix(c.Files[i].Data, []byte("\x7fELF")) {
 		t.Errorf("the program is not recognised: %+v", c.Files)
 	}
