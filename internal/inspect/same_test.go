@@ -31,13 +31,13 @@ var allLangs = map[lang][]pattern{
 }
 
 // refRun is search.run with the original search.
-func refRun(patterns []pattern, text []byte) []match {
+func refRun(patterns []pattern, style commentStyle, text []byte) []match {
 	var out []match
 	lower := lowerASCII(text)
 	seen := map[string]bool{}
 	for i, p := range patterns {
 		for start := 0; start < len(text); start += RegionSize {
-			if off := p.refFind(text, lower, start, start+RegionSize); off >= 0 {
+			if off := p.refFind(text, lower, style, start, start+RegionSize); off >= 0 {
 				if k := fmt.Sprint(p.rule, off/RegionSize); !seen[k] {
 					seen[k] = true
 					out = append(out, match{i, off})
@@ -51,7 +51,8 @@ func refRun(patterns []pattern, text []byte) []match {
 func sameSearches(t testing.TB, text []byte) {
 	t.Helper()
 	for l, patterns := range allLangs {
-		if got, want := searches[l]().run(text, never), refRun(patterns, text); !slices.Equal(got, want) {
+		style := map[lang]commentStyle{langJS: jsComments, langPy: pyComments, langRust: rustComments, langShell: shellComments}[l]
+		if got, want := searches[l]().run(text, style, never), refRun(patterns, style, text); !slices.Equal(got, want) {
 			t.Fatalf("language %d: %v, want %v, in %.500q", l, got, want, text)
 		}
 	}
@@ -110,7 +111,7 @@ func sameUsage(t testing.TB, text []byte) {
 // expressions need, and the characters that separate and break them.
 var pieces = func() []string {
 	out := []string{" ", "  ", "\n", "\t", "\r\n", "\f", "'", `"`, "`", "(", ")", "[", "]", "{", "}", ",", ";", ".", ":", "::", "/", `\`, "|", "&&", "&", "=", "=>", "+", "^", "%",
-		"$", "_", "0", "9", "42", "a", "x1", "é", "K", "ſ", "\xff", "\x00", "${", "//", "#", "/*", "<!--", "REM ", "sh", "bash", "-i", "-d", "true", "import", "import ", "from ",
+		"$", "_", "0", "9", "42", "a", "x1", "é", "K", "ſ", "\xff", "\x00", "${", "//", "#", "/*", "*/", "*", "`", `"""`, "r#\"", "$(", "<<", "<!--", "if (", "return", "REM ", "sh", "bash", "-i", "-d", "true", "import", "import ", "from ",
 		"require(", "import(", "import_module(", "__import__(", "use ", "extern ", "crate ", "extern crate ", "node_modules/", "npm:", "~", "@a/b", "a.b.c", "8.8.4.4", "93.184.216.34", "10.0.0.1",
 		"process.env", "os.environ", "eval", "Function", "exec", ".length", ".data", "await ", "function()", strings.Repeat(" ", 30), strings.Repeat("a", 400), strings.Repeat("Ab4", 40)}
 	for _, p := range join(generic, jsPatterns, pyPatterns, rustPatterns, shellPatterns) {
@@ -233,7 +234,7 @@ func TestExpires(t *testing.T) {
 	}
 	calls := 0
 	text := bytes.Repeat([]byte("eval(x); fetch( \n"), 5*RegionSize/16)
-	searches[langJS]().run(text, func() bool { calls++; return calls > 3 })
+	searches[langJS]().run(text, jsComments, func() bool { calls++; return calls > 3 })
 	if calls > 5 {
 		t.Errorf("went on after time was up: %d checks", calls)
 	}

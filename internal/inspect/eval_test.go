@@ -79,8 +79,9 @@ func loadDir(dir string, eco lockfile.Ecosystem) *Contents {
 		if err != nil || strings.HasPrefix(rel, "..") {
 			return nil
 		}
-		return c.add(filepath.ToSlash(rel), filepath.ToSlash(rel), info.Size(), f)
+		return c.add("package/"+filepath.ToSlash(rel), info.Size(), f)
 	})
+	stripRoot(c.out)
 	return c.out
 }
 

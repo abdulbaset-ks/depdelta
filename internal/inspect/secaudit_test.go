@@ -52,11 +52,6 @@ func plainHiddenCode(b []byte) int {
 	return -1
 }
 
-func plainInComment(text []byte, off int) bool {
-	start := bytes.LastIndexByte(text[:off], '\n') + 1
-	return off-start <= 400 && inComment(text[start:], off-start)
-}
-
 func plainLine(text []byte, off int) (int, string) {
 	start := bytes.LastIndexByte(text[:off], '\n') + 1
 	end := bytes.IndexByte(text[off:], '\n')
@@ -91,9 +86,6 @@ func TestLinearScansMatchPlainOnes(t *testing.T) {
 			hidden++
 		}
 		off := rng.IntN(len(b))
-		if got, want := inComment(b, off), plainInComment(b, off); got != want {
-			t.Fatalf("inComment(%q, %d) = %v, want %v", b, off, got, want)
-		}
 		line, snippet := newLineIndex(b).at(off)
 		if wantLine, want := plainLine(b, off); line != wantLine || snippet != want {
 			t.Fatalf("line at %d of %q = %d %q, want %d %q", off, b, line, snippet, wantLine, want)

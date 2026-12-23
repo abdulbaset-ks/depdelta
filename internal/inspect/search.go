@@ -128,14 +128,12 @@ func rarity(b []byte) int {
 	return sum
 }
 
-// maxHits bounds the places tried per keyword and region.
-const maxHits = 200
-
 // hits are the places of each keyword in one region.
 type hits struct {
 	at   [][]int32
 	used []int
-	room [2*window + 64]byte // for a copy of the text around one
+	all  []int32                         // places of several keywords
+	room [maxGroup + 2*window + 128]byte // for a copy of the text around some
 }
 
 var hitsPool = sync.Pool{New: func() any { return new(hits) }}
@@ -151,12 +149,12 @@ func (h *hits) reset(n int) {
 }
 
 // add records keyword k of length n at offset at, unless it overlaps the
-// last place or there are enough.
+// last place.
 func (h *hits) add(k, at, n int) {
 	l := h.at[k]
 	if len(l) == 0 {
 		h.used = append(h.used, k)
-	} else if len(l) == maxHits || at < int(l[len(l)-1])+n {
+	} else if at < int(l[len(l)-1])+n {
 		return
 	}
 	h.at[k] = append(l, int32(at))
@@ -226,8 +224,9 @@ type match struct{ pattern, off int }
 // the order of the patterns and then the regions. Of matches of the same rule
 // that start in one region, only the first in this order counts. When expired
 // says that time is up, it returns what it has found so far.
-func (s *search) run(text []byte, expired func() bool) []match {
+func (s *search) run(text []byte, style commentStyle, expired func() bool) []match {
 	var out []match
+	c := newComments(text, style)
 	h := hitsPool.Get().(*hits)
 	defer hitsPool.Put(h)
 search:
@@ -254,7 +253,7 @@ search:
 			if expired() {
 				break search
 			}
-			if off := p.first(text, s.keywords[i], h, s.needles); off >= 0 {
+			if off := p.first(text, c, s.keywords[i], h, expired); off >= 0 {
 				out = append(out, match{i, off})
 			}
 		}
@@ -291,31 +290,61 @@ func (h *hits) span(keywords []int) (first, last int) {
 // matches within a few hundred bytes, so the window loses nothing.
 const window = 512
 
-// first returns the offset of the first match around the given keywords,
-// or -1. The expression only runs on a window around each, which keeps large
-// and minified files fast.
-func (p *pattern) first(text []byte, keywords []int, h *hits, needles [][]byte) int {
+// maxGroup is how far keywords that are looked at together can be apart.
+const maxGroup = 4096
+
+// first returns the offset of the first match around the given keywords, or
+// -1, passing over matches that are commented out or not valid. The
+// expression only runs on a window around each keyword, which keeps large and
+// minified files fast. Where windows overlap they are taken together, so that
+// a text full of keywords takes no more time than it has to.
+func (p *pattern) first(text []byte, c *comments, keywords []int, h *hits, expired func() bool) int {
+	at := h.at[keywords[0]]
+	if len(keywords) > 1 {
+		h.all = h.all[:0]
+		for _, k := range keywords {
+			h.all = append(h.all, h.at[k]...)
+		}
+		slices.Sort(h.all)
+		at = h.all
+	}
 	best := -1
-	for _, k := range keywords {
-		for _, hit := range h.at[k] {
-			at := int(hit)
-			if best >= 0 && at > best {
+	for i := 0; i < len(at); {
+		start := int(at[i])
+		end := start
+		for i++; i < len(at) && int(at[i]) <= min(end+2*window, start+maxGroup); i++ {
+			end = int(at[i])
+		}
+		lo := max(0, start-window)
+		if best >= 0 && lo > best || expired() {
+			break
+		}
+		if nl := bytes.LastIndexByte(text[lo:start], '\n'); nl >= 0 {
+			lo += nl + 1 // start at a line start so ^ anchors behave
+		}
+		hi := min(len(text), end+p.longest+window)
+		if !p.mayMatchIn(text[lo:hi], h.room[:]) {
+			continue
+		}
+		for lo < hi {
+			loc := p.re.FindIndex(text[lo:hi])
+			if loc == nil {
 				break
 			}
-			lo := max(0, at-window)
-			if nl := bytes.LastIndexByte(text[lo:at], '\n'); nl >= 0 {
-				lo += nl + 1 // start at a line start so ^ anchors behave
+			off := lo + loc[0]
+			if best >= 0 && off >= best {
+				break
 			}
-			hi := min(len(text), at+len(needles[k])+window)
-			if !p.mayMatchIn(text[lo:hi], h.room[:]) {
+			if p.valid != nil && !p.valid(text[off:lo+loc[1]]) {
+				lo += max(1, loc[1])
 				continue
 			}
-			if loc := p.re.FindIndex(text[lo:hi]); loc != nil && (p.valid == nil || p.valid(text[lo+loc[0]:lo+loc[1]])) && !inComment(text, lo+loc[0]) {
-				if best < 0 || lo+loc[0] < best {
-					best = lo + loc[0]
-				}
-				break
+			if next, commented := c.skip(off); commented {
+				lo = max(off+1, next)
+				continue
 			}
+			best = off
+			break
 		}
 	}
 	return best
