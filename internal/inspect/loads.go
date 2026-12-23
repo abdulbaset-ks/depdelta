@@ -299,6 +299,9 @@ func (l *loader) ref(dir string, b []byte, joined bool) {
 // escapes, "?" or "#" after the name, ${__dirname} before it, or characters that are
 // rare in names.
 func (l *loader) unusual(data []byte, dir string) {
+	// How far the string that a quote starts is known not to end. A quote of
+	// the same kind before that is an escaped one.
+	var open [256]int
 	for i := 0; i < len(data); i++ {
 		if !isQuote(data[i]) {
 			continue
@@ -307,6 +310,9 @@ func (l *loader) unusual(data []byte, dir string) {
 			return
 		}
 		q, end, special, slash := data[i], i+1, len(l.odd) > 0, len(l.odd) > 0
+		if end < open[q] {
+			end, special, slash = open[q], true, true
+		}
 		for ; end < len(data) && end-i < maxName && data[end] != q && data[end] != '\n'; end++ {
 			switch data[end] {
 			case '\\':
@@ -318,9 +324,13 @@ func (l *loader) unusual(data []byte, dir string) {
 				slash = true
 			}
 		}
+		if end >= len(data) || data[end] != q {
+			open[q] = end
+			continue
+		}
 		// The end may be the start of another: the quote before may be one
 		// in a comment.
-		if !special || !slash || end >= len(data) || data[end] != q {
+		if !special || !slash {
 			continue
 		}
 		b := unescape(data[i+1 : end])

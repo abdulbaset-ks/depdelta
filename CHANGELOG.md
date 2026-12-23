@@ -74,14 +74,14 @@ Security:
 
 Speed:
 
-- Three of our four test projects finish 1.4 to 2.5 times faster than with
+- Three of our four test projects finish 1.2 to 2.5 times faster than with
   0.4.0, downloads included, although more is inspected. Decompression and the
   search for keywords are faster, the version a new one replaces is only
   downloaded when it can make a difference, and of a large wheel only the code
   is downloaded.
 - **Some runs take longer than before**, since files are inspected that 0.4.0
   left out: 24 instead of 16 seconds for a change with 22 programs of 60 to
-  170 MB from npm, and 43 instead of 29 for 200 new PyPI packages, of which
+  170 MB from npm, and 42 instead of 29 for 200 new PyPI packages, of which
   every wheel is read.
 
 Checks that did not happen no longer pass (**this can fail builds that passed
