@@ -401,6 +401,7 @@ func (s *scanner) scan(files []File) {
 			s.pkgInfoMeta(f)
 		case "Cargo.toml":
 			s.cargoMeta(f)
+			s.buildScript(f, r)
 		}
 	}
 	s.nativeBuild(files, r)

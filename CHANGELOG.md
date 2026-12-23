@@ -47,6 +47,8 @@ Security:
 - Code in folders named like tests, examples or scripts is inspected when the
   package uses it: when ordinary code imports it, or when it is the main file,
   an export or a command. Commands without a file extension are inspected too.
+- A Rust build script counts as code that runs at install time whatever
+  `Cargo.toml` calls it.
 - Payloads can no longer hide from the inspection behind a second top-level
   folder in an npm archive, tar entries of an unusual type, zip entries with
   unsupported compression or marked as links, a byte order mark or an

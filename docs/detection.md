@@ -153,7 +153,8 @@ What the limits do not cover, and no flag tells you about: a file whose name
 does not say that it is code is not scanned unless an install hook runs it or it
 is a command of the package with a `#!` line, and a file in a test or example
 folder is not scanned when the package loads it by a name that it puts together
-while it runs, or when only another package loads it.
+while it runs, in one of a few unusual ways (Python's `import *` with `__all__`),
+or when only another package loads it.
 
 A NUL byte does not turn a script into a binary file. Node.js and Bun run
 JavaScript with one in a comment or a string, dash ignores it, and Python

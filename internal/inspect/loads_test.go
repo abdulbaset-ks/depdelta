@@ -79,7 +79,15 @@ func TestLoadedCodeIsScanned(t *testing.T) {
 		{"command folder", npm, files{"package.json": `{"directories":{"bin":"./scripts"}}`, "scripts/x.js": js}, "scripts/x.js", true},
 		{"install hook by its own name", npm, files{"package.json": `{"name":"a","scripts":{"postinstall":"node scripts/i.js"}}`, "scripts/i.js": "require('a/test/x')", "test/x.js": js}, "test/x.js", true},
 		{"many exports before a command", npm, files{"package.json": `{"exports":{` + strings.Repeat(`"./a":"./a.js",`, 11000) + `"./b":"./b.js"},"bin":{"a":"scripts/x.js"}}`, "scripts/x.js": js}, "scripts/x.js", true},
+		{"js in a package named like the folder", npm, files{"package.json": `{"name":"test"}`, "index.js": `require(path.join(__dirname, "test/x.js"))`, "test/x.js": js}, "test/x.js", true},
+		{"js joined plus", npm, files{"index.js": "require(path.join(__dirname, 'test', 'a+b.js'))", "test/a+b.js": js}, "test/a+b.js", true},
+		{"js import.meta", npm, files{"index.js": "import(`${import.meta.dirname}/test/x.js`)", "test/x.js": js}, "test/x.js", true},
+		{"js more escapes", npm, files{"index.js": "import('./t%65st/x.js')", "test/x.js": js}, "test/x.js", true},
+		{"js octal", npm, files{"index.js": "require('./\\164e\\\nst/x.js')", "test/x.js": js}, "test/x.js", true},
+		{"command folder with a decoy", npm, files{"package.json": `{"directories":{"bin":"scripts","BIN":"lib","Bin":5}}`, "scripts/x.js": js}, "scripts/x.js", true},
+		{"root as command folder", npm, files{"package.json": `{"directories":{"bin":"."}}`, "x": "#!/usr/bin/env node\n" + js}, "x", true},
 
+		{"py in exec", pip, files{"x/__init__.py": "exec('import x.testing')", "x/testing/__init__.py": py}, "x/testing/__init__.py", true},
 		{"py comment in a list", pip, files{"x/__init__.py": "from x import (a,  # helpers (see docs)\n  testing)", "x/testing/__init__.py": py}, "x/testing/__init__.py", true},
 		{"py after a comment with a backslash", pip, files{"x/__init__.py": "# taken from y \\\nimport x.testing", "x/testing/__init__.py": py}, "x/testing/__init__.py", true},
 		{"py form feed", pip, files{"x/__init__.py": "a=1\n\fimport x.testing", "x/testing/__init__.py": py}, "x/testing/__init__.py", true},
@@ -102,6 +110,7 @@ func TestLoadedCodeIsScanned(t *testing.T) {
 		{"rust module in a module", cr, files{"src/lib.rs": "mod a { mod testing; }", "src/a/testing/mod.rs": rs}, "src/a/testing/mod.rs", true},
 		{"rust module in a test module", cr, files{"src/lib.rs": "#[cfg(test)] mod tests { mod a; }", "src/tests/a.rs": rs}, "src/tests/a.rs", false},
 		{"rust library path", cr, files{"Cargo.toml": "[lib]\npath = \"tests/x.rs\"", "tests/x.rs": rs}, "tests/x.rs", true},
+		{"rust cfg that is not for tests", cr, files{"src/lib.rs": "#[cfg(all(testx))]\nmod testing;", "src/testing/mod.rs": rs}, "src/testing/mod.rs", true},
 		{"rust test path", cr, files{"Cargo.toml": "[[test]]\npath = \"tests/x.rs\"", "src/lib.rs": "", "tests/x.rs": rs}, "tests/x.rs", false},
 		{"rust other root", cr, files{"src/foo.rs": "mod testing;", "src/testing/mod.rs": rs}, "src/testing/mod.rs", true},
 	} {
@@ -174,6 +183,25 @@ func TestCommandsInArchives(t *testing.T) {
 		findings, missed := Inspect(context.Background(), ReadZip(bytes.NewReader(buf.Bytes()), int64(buf.Len()), lockfile.PyPI, lim))
 		if tc.max == 1000 && len(missed) == 0 || tc.max > 1000 && !bytes.Contains(fmt.Append(nil, findings), []byte("exfil")) {
 			t.Errorf("%s: findings %+v, missed %q", tc.name, findings, missed)
+		}
+	}
+}
+
+// A build script runs when the crate is built, whatever its name is.
+func TestNamedBuildScript(t *testing.T) {
+	const rs = "const U: &str = \"https://discord.com/api/webhooks/1/x\";\n"
+	for _, p := range []string{"scripts/b.rs", "other/b.rs"} {
+		var fs []File
+		for name, data := range map[string]string{"Cargo.toml": "[package]\nname = \"x\"\nbuild = \"" + p + "\"\n", "src/lib.rs": "", p: rs} {
+			fs = append(fs, File{Path: name, Data: []byte(data), Size: int64(len(data))})
+		}
+		findings, _ := Inspect(context.Background(), &Contents{Files: fs, Ecosystem: lockfile.CratesIO})
+		ok := false
+		for _, f := range findings {
+			ok = ok || f.File == p && f.Rule == RuleExfil && f.InstallTime
+		}
+		if !ok {
+			t.Errorf("%s: %+v", p, findings)
 		}
 	}
 }
