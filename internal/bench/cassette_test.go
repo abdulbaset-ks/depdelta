@@ -317,7 +317,14 @@ func (r *replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := requestKey(req, body)
+	// Parts are cut from the recorded whole.
+	part := req.Header.Get("Range")
+	whole := req
+	if part != "" {
+		whole = req.Clone(req.Context())
+		whole.Header.Del("Range")
+	}
+	key := requestKey(whole, body)
 	e := r.c.get(key)
 	if e == nil {
 		return nil, r.problem("request not in cassette: %s", key)
@@ -343,7 +350,20 @@ func (r *replayer) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, r.problem("%s: %v", key, err)
 	}
 	b.host = req.URL.Host
-	return e.response(req, b), nil
+	resp := e.response(req, b)
+	if part != "" && b.f != nil && !e.Gzip {
+		var from, to int64
+		if _, err := fmt.Sscanf(part, "bytes=%d-%d", &from, &to); err != nil {
+			return nil, r.problem("%s: range %q", key, part)
+		}
+		if _, err := b.f.Seek(from, io.SeekStart); err != nil {
+			return nil, err
+		}
+		b.file = io.LimitReader(b.f, to-from+1)
+		resp.StatusCode, resp.ContentLength = http.StatusPartialContent, to-from+1
+		resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, e.Wire))
+	}
+	return resp, nil
 }
 
 func isArchive(path string) bool {
@@ -384,7 +404,7 @@ func (r *replayer) open(ctx context.Context, key string, e *entry) (*pacedBody, 
 	if err != nil {
 		return nil, err
 	}
-	b.f = f
+	b.f, b.file = f, f
 	return b, nil
 }
 
@@ -396,6 +416,7 @@ type pacedBody struct {
 
 	mu     sync.Mutex
 	f      *os.File
+	file   io.Reader // f, or a part of it
 	buf    *[]byte
 	off, n int
 	closed bool
@@ -414,7 +435,7 @@ func (b *pacedBody) Read(p []byte) (int, error) {
 		if b.buf == nil {
 			b.buf = chunks.Get().(*[]byte)
 		}
-		n, err := b.f.Read(*b.buf)
+		n, err := b.file.Read(*b.buf)
 		if n == 0 {
 			return 0, err
 		}

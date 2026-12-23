@@ -59,7 +59,7 @@ func TestInspectorFailureBecomesNote(t *testing.T) {
 		step string
 		note string
 	}{
-		{"scan", "the code inspector failed on 2 package versions, which were not inspected; please report this"},
+		{"scan", "the code inspector failed on 1 package versions, which were not inspected; please report this"},
 		{"verdict", "the code inspector failed to judge 1 change, which has no inspection verdict; please report this"},
 	} {
 		t.Run(tc.step, func(t *testing.T) {

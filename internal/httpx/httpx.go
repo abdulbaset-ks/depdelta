@@ -71,6 +71,29 @@ func (c *Client) Stream(ctx context.Context, url string, limit int64, read func(
 	})
 }
 
+// ErrNoRange means that a server did not send the part of a file it was asked
+// for.
+var ErrNoRange = errors.New("the server does not send parts of the file")
+
+// Range downloads bytes from to from+len(b) of a file of the given size into
+// b. It returns the server's name for the version of the file (ETag).
+func (c *Client) Range(ctx context.Context, url string, b []byte, from, size int64) (etag string, err error) {
+	d, hc := *c, *c.HTTP
+	hc.Timeout = 0
+	d.HTTP = &hc
+	part := fmt.Sprintf("bytes %d-%d/%d", from, from+int64(len(b))-1, size)
+	header := http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", from, from+int64(len(b))-1)}}
+	err = d.sendWith(ctx, http.MethodGet, url, nil, "*/*", header, func(resp *http.Response) error {
+		if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Range") != part || resp.Header.Get("Content-Encoding") != "" {
+			return ErrNoRange
+		}
+		etag = resp.Header.Get("ETag")
+		_, err := io.ReadFull(resp.Body, b)
+		return err
+	})
+	return etag, err
+}
+
 // limitedReader fails with ErrTooLarge, from then on, once more than n bytes
 // were read.
 type limitedReader struct {
@@ -92,6 +115,12 @@ func (l *limitedReader) Read(b []byte) (int, error) {
 
 // send performs a request with retries and hands a 200 response to handle.
 func (c *Client) send(ctx context.Context, method, url string, payload []byte, accept string, handle func(*http.Response) error) error {
+	return c.sendWith(ctx, method, url, payload, accept, nil, handle)
+}
+
+// sendWith is send with more headers. When they ask for a part of a file, a
+// 206 response is fine too.
+func (c *Client) sendWith(ctx context.Context, method, url string, payload []byte, accept string, header http.Header, handle func(*http.Response) error) error {
 	wait := c.Backoff
 	for attempt := 0; ; attempt++ {
 		var r io.Reader
@@ -104,6 +133,9 @@ func (c *Client) send(ctx context.Context, method, url string, payload []byte, a
 		}
 		req.Header.Set("User-Agent", "depdelta/"+version.Version+" (+https://github.com/abdulbaset-ks/depdelta)")
 		req.Header.Set("Accept", accept)
+		for k, v := range header {
+			req.Header[k] = v
+		}
 		if payload != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -116,6 +148,7 @@ func (c *Client) send(ctx context.Context, method, url string, payload []byte, a
 				switch {
 				case resp.StatusCode == http.StatusNotFound:
 					return ErrNotFound
+				case resp.StatusCode == http.StatusPartialContent && header.Get("Range") != "":
 				case resp.StatusCode != http.StatusOK:
 					msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 					return fmt.Errorf("%s %s: HTTP %d: %s", method, url, resp.StatusCode, bytes.TrimSpace(msg))

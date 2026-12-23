@@ -349,6 +349,30 @@ func Compare(old, new []Finding) Verdict {
 	return finish(nv)
 }
 
+// NeedsBaseline reports whether the version a new one replaces can make a
+// difference to Compare. When it says no, Compare(old, new) is clean for any
+// old version, so there is no need to download that.
+func NeedsBaseline(new []Finding) bool {
+	if Assess(new).Level != Clean {
+		return true
+	}
+	for _, x := range new {
+		switch x.Rule {
+		case RuleDependency, RuleUnusedDep: // addedDependencies, unusedDependencies
+			if !typo.Known(manifestEcosystem(x.File), x.Snippet) {
+				return true
+			}
+		case RuleNativeBuild: // nativeChanges
+			return true
+		case RuleInstallHook:
+			if isGypFile(x.File) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // newDeps are dependencies a release adds, when the release is a patch:
 // the same major and minor version as before. Patch releases fix bugs; a
 // hijacked release that slips in a malicious package looks exactly like one

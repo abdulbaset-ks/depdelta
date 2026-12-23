@@ -1,6 +1,7 @@
 // Package registry downloads published package archives and their
 // publishing details from npm, PyPI and crates.io, for code inspection.
-// Archives are read as they arrive and checked against the registry's digest.
+// Archives are read as they arrive and checked against the registry's digest,
+// except for large wheels, of which only parts are downloaded (see Ranged).
 package registry
 
 import (
@@ -65,6 +66,7 @@ type Archive struct {
 	url    string
 	sha256 string // hex
 	sha512 string // base64
+	size   int64  // when the registry says so (PyPI)
 }
 
 // Source is the Platform of a source distribution, and of the one archive
@@ -107,19 +109,12 @@ func NewClient() *Client {
 // archive's Err is nil: the digest is known at the end of the download. Fetch
 // itself fails when there is nothing to download, with httpx.ErrNotFound only
 // when the registry does not know the version. ctx must carry a deadline.
+//
+// Of a large wheel only the parts that are asked for are downloaded: then the
+// function gets a Ranged, and is called again with the whole archive if that
+// does not work out.
 func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Archive, io.Reader)) (*Release, error) {
-	var r *Release
-	var err error
-	switch p.Ecosystem {
-	case lockfile.Npm:
-		r, err = c.npm(ctx, p)
-	case lockfile.PyPI:
-		r, err = c.pypi(ctx, p)
-	case lockfile.CratesIO:
-		r = c.crate(p)
-	default:
-		err = ErrUnsupported
-	}
+	r, err := c.Describe(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -139,8 +134,24 @@ func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Arc
 	return r, nil
 }
 
+// Describe looks up one package version without downloading its archives.
+func (c *Client) Describe(ctx context.Context, p lockfile.Package) (*Release, error) {
+	switch p.Ecosystem {
+	case lockfile.Npm:
+		return c.npm(ctx, p)
+	case lockfile.PyPI:
+		return c.pypi(ctx, p)
+	case lockfile.CratesIO:
+		return c.crate(p), nil
+	}
+	return nil, ErrUnsupported
+}
+
 // download streams an archive through its digest to the functions in read.
 func (c *Client) download(ctx context.Context, a Archive, read []func(Archive, io.Reader)) error {
+	if len(read) > 0 && a.Zip && a.size >= minRanged && a.size <= MaxArchive && c.readRanged(ctx, a, read) {
+		return nil
+	}
 	return c.HTTP.Stream(ctx, a.url, MaxArchive, func(body io.Reader) error {
 		// Only the digests there is something to compare with are worth
 		// computing: hashing is a large part of the work on a big archive.
@@ -224,11 +235,12 @@ type pypiFile struct {
 	Filename    string            `json:"filename"`
 	URL         string            `json:"url"`
 	Digests     map[string]string `json:"digests"`
+	Size        int64             `json:"size"`
 	Uploaded    string            `json:"upload_time_iso_8601"`
 }
 
 func (f pypiFile) archive() Archive {
-	a := Archive{Name: f.Filename, Platform: Source, url: f.URL, sha256: f.Digests["sha256"]}
+	a := Archive{Name: f.Filename, Platform: Source, url: f.URL, sha256: f.Digests["sha256"], size: f.Size}
 	switch {
 	case strings.HasSuffix(f.Filename, ".whl"):
 		a.Zip, a.Platform = true, parseWheel(f.Filename).system

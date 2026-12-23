@@ -16,7 +16,11 @@ and how that was measured.
 2. Archives are read as they arrive, with [limits](#limits). Nothing is
    installed or run, and no file is unpacked to disk. A zip archive (a wheel)
    over 32 MB is kept in a temporary file while it is read, because a zip can
-   only be read once it is complete.
+   only be read once it is complete. Of a wheel over 1 MB only the parts the
+   inspection looks at are downloaded when the server allows it: the list of
+   files, the code, and the start of everything else. Its digest cannot be
+   checked then; pip checks it before it installs the file. Any other archive
+   must match its digest.
 3. Rules find behaviors: network access, running programs, reading
    credentials or all environment variables, collecting host details,
    decoding and running hidden strings, obfuscation, code hidden after long
@@ -51,6 +55,9 @@ and how that was measured.
    skipped, unless an install hook runs them or it cannot be known what the
    hook runs.
 6. For an upgrade, behavior the previous version already had is not reported.
+   The previous version is only downloaded when it can make a difference: when
+   the new one does something worth reporting, or has a dependency or a
+   `binding.gyp` that may be new.
    Two more checks compare the releases themselves:
    - **A dependency nothing uses.** When the new version's manifest
      (`package.json` dependencies and optionalDependencies, PKG-INFO

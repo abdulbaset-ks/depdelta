@@ -107,9 +107,10 @@ func closestOlder(olds []lockfile.Package, p lockfile.Package) (lockfile.Package
 	return best, best.Version != ""
 }
 
-// inspectAll downloads and scans every new version of each change, and the
-// versions they replace. New versions over the limit are missing from the
-// result.
+// inspectAll downloads and scans every new version of each change, and those
+// of the versions they replace that can make a difference to the verdict. Of
+// the others only the publishing details are looked up. New versions over the
+// limit are missing from the result.
 func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int) (map[string]*scanned, []string) {
 	if limit <= 0 {
 		limit = defaultMaxInspect
@@ -122,6 +123,7 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 			queue = append(queue, p)
 		}
 	}
+	replaces := map[string][]lockfile.Package{} // by new version
 	isNew, covered := map[string]bool{}, 0
 	for _, w := range all {
 		if !inspectable(w.change.Ecosystem) {
@@ -140,25 +142,61 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 			}
 			if old, ok := replacedBy(w, p); ok {
 				add(old)
+				replaces[pkgKey(p)] = append(replaces[pkgKey(p)], old)
 			}
 		}
 	}
 
 	out := make(map[string]*scanned, len(queue))
-	var mu sync.Mutex
+	var mu sync.Mutex // guards out and started
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
-	for _, p := range queue {
+	started := map[string]bool{} // versions whose archives are read
+	var start func(p lockfile.Package)
+	start = func(p lockfile.Package) {
+		k := pkgKey(p)
+		mu.Lock()
+		defer mu.Unlock()
+		if started[k] {
+			return
+		}
+		started[k] = true
 		wg.Add(1)
-		go func(p lockfile.Package) {
+		go func() {
 			defer wg.Done()
 			sem <- struct{}{}
-			defer func() { <-sem }()
 			s := scanOne(ctx, reg, p)
+			<-sem
 			mu.Lock()
-			out[pkgKey(p)] = s
+			out[k] = s
 			mu.Unlock()
-		}(p)
+			if s.needsBaseline() {
+				for _, old := range replaces[k] {
+					start(old)
+				}
+			}
+		}()
+	}
+	for _, p := range queue {
+		if isNew[pkgKey(p)] {
+			start(p)
+		}
+	}
+	wg.Wait()
+	// Who published the versions that were not needed.
+	for _, p := range queue {
+		if k := pkgKey(p); !started[k] && p.Ecosystem == lockfile.Npm {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				s := describeOne(ctx, reg, p)
+				mu.Lock()
+				out[k] = s
+				mu.Unlock()
+			}()
+		}
 	}
 	wg.Wait()
 
@@ -171,6 +209,7 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 	for _, p := range queue {
 		s := out[pkgKey(p)]
 		switch {
+		case s == nil: // a replaced version that was not needed
 		case errors.Is(s.err, context.Canceled):
 		case errors.Is(s.err, errInspectorFailed):
 			crashed++
@@ -203,6 +242,28 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 		notes = append(notes, "only one wheel for each system was inspected of PyPI releases with many: "+strings.Join(partial, ", "))
 	}
 	return out, notes
+}
+
+// needsBaseline reports whether the version this one replaces can make a
+// difference to the verdict.
+func (s *scanned) needsBaseline() bool {
+	for _, a := range s.archives {
+		if inspect.NeedsBaseline(a.findings) {
+			return true
+		}
+	}
+	return false
+}
+
+// describeOne looks up a version without reading its archives.
+func describeOne(ctx context.Context, reg *registry.Client, p lockfile.Package) *scanned {
+	ctx, cancel := context.WithTimeout(ctx, maxInspectTime)
+	defer cancel()
+	rel, err := reg.Describe(ctx, p)
+	if err != nil {
+		return &scanned{err: err}
+	}
+	return &scanned{publisher: rel.Publisher, provenance: rel.Provenance, known: rel.Listed, publishedAt: rel.PublishedAt}
 }
 
 func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *scanned) {
@@ -252,7 +313,9 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 func scanArchive(ctx context.Context, eco lockfile.Ecosystem, a registry.Archive, r io.Reader) scannedArchive {
 	out := scannedArchive{name: a.Name, platform: a.Platform}
 	var c *inspect.Contents
-	if a.Zip {
+	if ra, ok := r.(registry.Ranged); ok {
+		c = inspect.ReadZip(ra, ra.Size(), eco, inspect.DefaultLimits)
+	} else if a.Zip {
 		zr, size, done, err := bufferZip(r)
 		if err != nil {
 			out.missed = []string{reasonFor(err)}
