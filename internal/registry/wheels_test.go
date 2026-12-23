@@ -33,10 +33,9 @@ func TestEveryWheelIsRead(t *testing.T) {
 		fmt.Fprintf(w, `{"urls":[%s]}`, strings.Join(files, ","))
 	}))
 	defer srv.Close()
-	defer func(d time.Duration) { moreWheels = d }(moreWheels)
 	c := &Client{PyPIURL: srv.URL, HTTP: httpx.New()}
 	for limit, want := range map[time.Duration]int{time.Minute: n, -1: 2} {
-		moreWheels = limit
+		c.MoreWheels = limit
 		var read []string
 		r, err := c.Fetch(context.Background(), lockfile.Package{Name: "x", Version: "1", Ecosystem: lockfile.PyPI}, func(a Archive, _ io.Reader) {
 			read = append(read, a.Name)

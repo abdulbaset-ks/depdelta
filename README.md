@@ -497,8 +497,8 @@ Only package names and versions are sent to these services, never your code.
   inspected (Go runs no code at install time).
 - Inspection covers up to 200 new package versions per run, archives up to
   256 MB and three minutes per version. What goes over is flagged
-  `not-inspected`. When a PyPI release has so many wheels that reading them
-  takes over a minute, the rest is left out, which a note in the report says.
+  `not-inspected`, and so is a PyPI release with so many wheels that reading
+  them takes over two minutes.
 - A lockfile that is a symbolic link, or not a regular file, is refused. A pipe
   or `/dev/stdin` given as one of two files is read.
 - An entry that depdelta cannot make sense of is listed with the range or

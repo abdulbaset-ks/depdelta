@@ -42,8 +42,8 @@ Security:
   against the closest version it replaces. The same goes for the publish
   date, license and deprecation checks. With several new versions, JSON lists
   each under `versions`, and notes name the version they are about.
-- PyPI wheels are inspected next to the source archive, all of them unless
-  that takes over a minute. Of a large wheel only the code is downloaded.
+- PyPI wheels are inspected next to the source archive, all of them. A
+  release for which that takes over two minutes is `not-inspected`. Of a large wheel only the code is downloaded.
 - Code in folders named like tests, examples or scripts is inspected when the
   package uses it: when ordinary code imports it, or when it is the main file,
   an export or a command. Commands without a file extension are inspected too.

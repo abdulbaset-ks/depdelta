@@ -39,7 +39,7 @@ const MaxArchive = 256 << 20
 const maxWheels = 4
 
 // moreWheels is the time after which no further wheel of a release is read.
-var moreWheels = time.Minute
+const moreWheels = 2 * time.Minute
 
 // ErrUnsupported means the ecosystem has no archive to inspect here.
 var ErrUnsupported = errors.New("ecosystem not supported")
@@ -52,6 +52,9 @@ var ErrMissing = errors.New("is listed by the registry, which does not have it")
 
 // ErrFormat means an archive of a kind depdelta cannot read.
 var ErrFormat = errors.New("is in an unsupported archive format")
+
+// ErrTwice means the registry lists two files with one name.
+var ErrTwice = errors.New("is listed twice by the registry")
 
 // Archive is one archive of a package version.
 type Archive struct {
@@ -100,6 +103,8 @@ type Release struct {
 type Client struct {
 	NpmURL, PyPIURL, CratesURL string
 	HTTP                       *httpx.Client
+	// MoreWheels, when set, replaces moreWheels.
+	MoreWheels time.Duration
 }
 
 // NewClient returns a client for the public registries.
@@ -122,9 +127,12 @@ func (c *Client) Fetch(ctx context.Context, p lockfile.Package, read ...func(Arc
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
+	start, limit := time.Now(), moreWheels
+	if c.MoreWheels != 0 {
+		limit = c.MoreWheels
+	}
 	for i := range r.Archives {
-		if r.Archives[i].more && time.Since(start) > moreWheels {
+		if r.Archives[i].more && time.Since(start) > limit {
 			r.WheelsRead -= len(r.Archives) - i
 			r.Archives = r.Archives[:i]
 			break
@@ -159,7 +167,7 @@ func (c *Client) Describe(ctx context.Context, p lockfile.Package) (*Release, er
 
 // download streams an archive through its digest to the functions in read.
 func (c *Client) download(ctx context.Context, a Archive, read []func(Archive, io.Reader)) error {
-	if len(read) > 0 && a.Zip && a.size >= minRanged && a.size <= MaxArchive && c.readRanged(ctx, a, read) {
+	if len(read) > 0 && a.Zip && a.Platform != Source && a.size >= minRanged && a.size <= MaxArchive && c.readRanged(ctx, a, read) {
 		return nil
 	}
 	return c.HTTP.Stream(ctx, a.url, MaxArchive, func(body io.Reader) error {
@@ -289,17 +297,27 @@ func (c *Client) pypi(ctx context.Context, p lockfile.Package) (*Release, error)
 	r.Wheels = len(wheels)
 	r.WheelsRead = len(wheels)
 	picked := pickWheels(wheels)
-	first := map[string]bool{}
+	first := map[string]int{}
 	for _, f := range picked {
-		first[f.Filename] = true
+		first[f.Filename]++
 		r.Archives = append(r.Archives, f.archive())
 	}
 	for _, f := range wheels {
-		if !first[f.Filename] {
-			a := f.archive()
-			a.more = true
-			r.Archives = append(r.Archives, a)
+		if first[f.Filename] > 0 {
+			first[f.Filename]--
+			continue
 		}
+		a := f.archive()
+		a.more = true
+		r.Archives = append(r.Archives, a)
+	}
+	names := map[string]bool{}
+	for i := range r.Archives {
+		a := &r.Archives[i]
+		if names[a.Name] {
+			a.Err = ErrTwice
+		}
+		names[a.Name] = true
 	}
 	if len(r.Archives) == 0 {
 		return nil, errors.New("no source or wheel archive on PyPI")

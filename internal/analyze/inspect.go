@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -48,14 +47,13 @@ type scannedArchive struct {
 
 // scanned is the inspection of one package version.
 type scanned struct {
-	archives           []scannedArchive
-	missed             []string // what was not inspected, over all archives
-	publisher          string
-	provenance         bool
-	wheels, wheelsRead int
-	known              bool      // the registry has this version
-	publishedAt        time.Time // when the registry says so (PyPI)
-	err                error     // nothing could be inspected
+	archives    []scannedArchive
+	missed      []string // what was not inspected, over all archives
+	publisher   string
+	provenance  bool
+	known       bool      // the registry has this version
+	publishedAt time.Time // when the registry says so (PyPI)
+	err         error     // nothing could be inspected
 }
 
 // inspectHook lets tests make a step of the inspection fail.
@@ -205,7 +203,6 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 		notes = append(notes, fmt.Sprintf("code inspection covered %d of %d new package versions (limit %d)", covered, len(isNew), limit))
 	}
 	failed, crashed, unknown, altered := 0, 0, 0, 0
-	var partial []string
 	for _, p := range queue {
 		s := out[pkgKey(p)]
 		switch {
@@ -219,8 +216,6 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 			altered++
 		case s.err != nil:
 			failed++
-		case s.wheelsRead < s.wheels && isNew[pkgKey(p)]:
-			partial = append(partial, fmt.Sprintf("%s %s (%d of %d)", p.Name, p.Version, s.wheelsRead, s.wheels))
 		}
 	}
 	if crashed > 0 {
@@ -234,12 +229,6 @@ func inspectAll(ctx context.Context, reg *registry.Client, all []work, limit int
 	}
 	if failed > 0 {
 		notes = append(notes, fmt.Sprintf("%d package versions could not be downloaded for code inspection", failed))
-	}
-	if len(partial) > 0 {
-		if n := len(partial) - 5; n > 0 {
-			partial = append(partial[:5], fmt.Sprintf("and %d more", n))
-		}
-		notes = append(notes, "there was no time to inspect every wheel of PyPI releases with many: "+strings.Join(partial, ", "))
 	}
 	return out, notes
 }
@@ -281,8 +270,12 @@ func scanOne(ctx context.Context, reg *registry.Client, p lockfile.Package) (s *
 	if err != nil {
 		return &scanned{err: err}
 	}
-	s = &scanned{publisher: rel.Publisher, provenance: rel.Provenance, wheels: rel.Wheels, wheelsRead: rel.WheelsRead,
+	s = &scanned{publisher: rel.Publisher, provenance: rel.Provenance,
 		known: rel.Listed, publishedAt: rel.PublishedAt}
+	if n := rel.Wheels - rel.WheelsRead; n > 0 {
+		// Whoever makes a release can fill it with wheels that take long.
+		s.missed = append(s.missed, fmt.Sprintf("there was no time to inspect %d of its %d wheels", n, rel.Wheels))
+	}
 	var failure error
 	for _, a := range rel.Archives {
 		missed := read[a.Name].missed
@@ -348,7 +341,7 @@ func reasonFor(err error) string {
 		return fmt.Sprintf("the archive is larger than %d MB", registry.MaxArchive>>20)
 	case errors.Is(err, httpx.ErrNotFound):
 		return "not found in the registry (a private package?)"
-	case errors.Is(err, registry.ErrDigest), errors.Is(err, registry.ErrFormat), errors.Is(err, registry.ErrMissing):
+	case errors.Is(err, registry.ErrDigest), errors.Is(err, registry.ErrFormat), errors.Is(err, registry.ErrMissing), errors.Is(err, registry.ErrTwice):
 		return "the archive " + err.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Sprintf("downloading and inspecting it took longer than %v", maxInspectTime)

@@ -168,10 +168,13 @@ UTF-16, which Bun and PowerShell read, is converted first.
 A PyPI release can have a hundred wheels, one for each system, processor and
 Python version. depdelta inspects all of them. It starts with one for each of
 Linux, Windows, macOS and "any" (pure Python), for the most common processor and
-the newest Python version. When a release takes over a minute, the rest is left
-out, and a note in the report says how many; a payload that is only in one of
-those is not seen. Each archive is judged on its own, against
-the same kind of archive of the version it replaces.
+the newest Python version. When a release takes over two minutes, the rest is
+left out, and the version is flagged `not-inspected`. Each archive is judged on
+its own, against the same kind of archive of the version it replaces.
+
+A wheel is read by its directory, as pip does. What a file in it is called in
+the copy of its header next to the data is not compared, so a tool that unpacks
+a wheel by those headers may see other names.
 
 ## Accuracy
 
